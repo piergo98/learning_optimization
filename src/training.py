@@ -119,17 +119,17 @@ if TORCH_AVAILABLE:
         def switched_problem(self, n_phases: int):
             """Define switched linear problem."""
             model = {
-                # 'A': [np.array([[-0.1, 0, 0], [0, -2, -6.25], [0, 4, 0]])],
-                # 'B': [np.array([[0.25], [2], [0]])],
-                'A': [np.array([[1]]), np.array([[-3]])],
-                'B': [np.array([[2]]), np.array([[-1]])],
+                'A': [np.array([[-0.1, 0, 0], [0, -2, -6.25], [0, 4, 0]])],
+                'B': [np.array([[0.25], [2], [0]])],
+                # 'A': [np.array([[1]]), np.array([[-3]])],
+                # 'B': [np.array([[2]]), np.array([[-1]])],
             }
 
 
             n_states = model['A'][0].shape[0]
             n_inputs = model['B'][0].shape[1]
 
-            self.time_horizon = 1.0
+            self.time_horizon = 10.0
             
             xr = np.array([1, -3])
             
@@ -174,6 +174,9 @@ if TORCH_AVAILABLE:
                         acts.append(x)
                     elif self.activation == 'sigmoid':
                         x = torch.sigmoid(x)
+                        acts.append(x)
+                    elif self.activation == 'elu':
+                        x = torch.nn.ELU()(x)
                         acts.append(x)
                 else:
                     # Output layer
@@ -842,6 +845,148 @@ if TORCH_AVAILABLE:
         
         return grad_u_batch, grad_delta_batch
     
+    def compute_jacobian_singular_values(
+        network: SwiLinNN,
+        X_sample: torch.Tensor,
+        top_k: Optional[int] = None,
+        device: str = 'cpu'
+    ) -> Dict[str, float]:
+        """
+        Compute singular values of the Jacobian of network outputs w.r.t. parameters.
+        
+        The Jacobian is a matrix of shape (n_outputs, n_params) where each element
+        J[i, j] = ∂output_i / ∂param_j for a given input sample.
+        
+        Parameters
+        ----------
+        network : SwiLinNN
+            The neural network model.
+        X_sample : torch.Tensor, shape (batch_size, n_features) or (n_features,)
+            Input sample(s) to evaluate the Jacobian at. If multiple samples provided,
+            computes the average Jacobian across the batch.
+        top_k : int, optional
+            If provided, only return the top k singular values (for efficiency).
+            If None, returns all singular values.
+        device : str
+            Device to compute on ('cpu' or 'cuda').
+            
+        Returns
+        -------
+        sv_stats : dict
+            Dictionary containing singular value statistics:
+            - 'sv_max': largest singular value
+            - 'sv_min': smallest singular value  
+            - 'sv_nonzero': nonzero singular values count
+            - 'condition_number': ratio of max to min singular value
+            - 'sv_all': all singular values (if top_k is None or small enough)
+        """
+        network.eval()  # Set to evaluation mode
+        
+        # Ensure X_sample has batch dimension
+        if X_sample.dim() == 1:
+            X_sample = X_sample.unsqueeze(0)
+        
+        X_sample = X_sample.to(device)
+        batch_size = X_sample.shape[0]
+        
+        # Get network output dimension
+        with torch.no_grad():
+            output_sample, _ = network(X_sample[0:1])
+            n_outputs = output_sample.numel()
+        
+        # Collect all parameters into a single vector
+        params = []
+        for param in network.parameters():
+            params.append(param.view(-1))
+        params_flat = torch.cat(params)
+        n_params = params_flat.numel()
+        
+        # Compute Jacobian matrix: J[i,j] = ∂output_i / ∂param_j
+        # We'll compute this row by row (for each output dimension)
+        jacobian_rows = []
+        
+        for sample_idx in range(batch_size):
+            X_single = X_sample[sample_idx:sample_idx+1]
+            
+            # Forward pass with gradient tracking
+            network.zero_grad()
+            output, _ = network(X_single)
+            output_flat = output.view(-1)
+            
+            # Compute gradient of each output w.r.t. parameters
+            sample_jacobian = []
+            for i in range(n_outputs):
+                # Zero previous gradients
+                network.zero_grad()
+                
+                # Compute gradient of output[i] w.r.t. all parameters
+                if output_flat[i].requires_grad:
+                    output_flat[i].backward(retain_graph=True if i < n_outputs - 1 else False)
+                    
+                    # Collect gradients
+                    grads = []
+                    for param in network.parameters():
+                        if param.grad is not None:
+                            grads.append(param.grad.view(-1).detach().clone())
+                        else:
+                            grads.append(torch.zeros_like(param.view(-1)))
+                    
+                    grad_flat = torch.cat(grads)
+                    sample_jacobian.append(grad_flat)
+                else:
+                    sample_jacobian.append(torch.zeros(n_params, device=device))
+            
+            jacobian_rows.append(torch.stack(sample_jacobian))
+        
+        # Average Jacobian across batch
+        jacobian = torch.stack(jacobian_rows).mean(dim=0)  # Shape: (n_outputs, n_params)
+        
+        # Compute singular values
+        # For large matrices, we can use torch.svd with compute_uv=False for efficiency
+        try:
+            if top_k is not None and top_k < min(jacobian.shape):
+                # For very large Jacobians, only compute top-k singular values
+                # PyTorch doesn't have built-in truncated SVD, so we compute full SVD
+                # and take top k (or use iterative methods for extreme cases)
+                U, S, V = torch.svd(jacobian, compute_uv=False)
+                singular_values = S[:top_k]
+            else:
+                # Compute all singular values
+                U, S, V = torch.svd(jacobian, compute_uv=False)
+                singular_values = S
+        except RuntimeError as e:
+            # Fallback if SVD fails (e.g., for very ill-conditioned matrices)
+            warnings.warn(f"SVD computation failed: {e}. Returning NaN values.")
+            return {
+                'sv_max': float('nan'),
+                'sv_min': float('nan'),
+                'sv_nonzero': float('nan'),
+                'condition_number': float('nan'),
+                'sv_all': []
+            }
+        
+        # Compute statistics
+        sv_stats = {
+            'sv_max': singular_values[0].item() if len(singular_values) > 0 else float('nan'),
+            'sv_min': singular_values[-1].item() if len(singular_values) > 0 else float('nan'),
+            'sv_nonzero': np.count_nonzero(singular_values.cpu().numpy()) if len(singular_values) > 0 else float('nan'),
+        }
+        
+        # Condition number (ratio of largest to smallest singular value)
+        if len(singular_values) > 0 and singular_values[-1].item() > 1e-10:
+            sv_stats['condition_number'] = (singular_values[0] / singular_values[-1]).item()
+        else:
+            sv_stats['condition_number'] = float('inf')
+        
+        # Store all singular values if requested
+        if top_k is None or top_k >= min(n_outputs, n_params):
+            sv_stats['sv_all'] = singular_values.cpu().numpy().tolist()
+        else:
+            sv_stats['sv_all'] = singular_values.cpu().numpy().tolist()
+        
+        network.train()  # Set back to training mode
+        return sv_stats
+    
     def train_neural_network(
         network: SwiLinNN,
         X_train: torch.Tensor,
@@ -861,6 +1006,11 @@ if TORCH_AVAILABLE:
         verbose: bool = True,
         tensorboard_logdir: Optional[str] = None,
         log_histograms: bool = False,
+        # Jacobian singular value tracking
+        track_jacobian_sv: bool = False,
+        jacobian_sv_every: int = 10,
+        jacobian_sv_sample_size: int = 1,
+        jacobian_sv_top_k: Optional[int] = 20,
         save_history: bool = False,
         save_history_path: Optional[str] = None,
         save_model: bool = False,
@@ -914,6 +1064,16 @@ if TORCH_AVAILABLE:
             Directory for TensorBoard logs.
         log_histograms : bool
             Whether to log parameter histograms to TensorBoard.
+        track_jacobian_sv : bool
+            Whether to track singular values of the Jacobian of NN outputs w.r.t. parameters.
+        jacobian_sv_every : int
+            Compute Jacobian singular values every N epochs (default: 10).
+        jacobian_sv_sample_size : int
+            Number of samples to use for computing the Jacobian (default: 1).
+            Using multiple samples averages the Jacobian across inputs.
+        jacobian_sv_top_k : int or None
+            Number of top singular values to track. If None, tracks all singular values.
+            For large networks, tracking only top-k can be more efficient (default: 20).
         save_history : bool
             Whether to save training history to JSON.
         save_history_path : str, optional
@@ -991,6 +1151,17 @@ if TORCH_AVAILABLE:
             'val_loss': [] if X_val is not None else None,
             'epochs': []
         }
+        
+        # Add Jacobian tracking to history if enabled
+        if track_jacobian_sv:
+            history['jacobian_sv_max'] = []
+            history['jacobian_sv_min'] = []
+            history['jacobian_sv_nonzero'] = []
+            history['jacobian_condition_number'] = []
+            history['jacobian_epochs'] = []
+            
+            if verbose:
+                print(f"Jacobian singular value tracking enabled: computing every {jacobian_sv_every} epochs")
         
         # Early stopping setup
         if early_stopping:
@@ -1166,6 +1337,50 @@ if TORCH_AVAILABLE:
                     avg_val_loss = J_val.mean().item()
                     history['val_loss'].append(avg_val_loss)
             
+            # Compute Jacobian singular values if enabled
+            if track_jacobian_sv and (epoch % jacobian_sv_every == 0 or epoch == n_epochs - 1):
+                try:
+                    # Select random samples for Jacobian computation
+                    n_available = X_train.shape[0]
+                    sample_size = min(jacobian_sv_sample_size, n_available)
+                    sample_indices = torch.randperm(n_available, device=device)[:sample_size]
+                    X_jacobian_sample = X_train[sample_indices]
+                    
+                    # Compute Jacobian singular values
+                    sv_stats = compute_jacobian_singular_values(
+                        network=network,
+                        X_sample=X_jacobian_sample,
+                        top_k=jacobian_sv_top_k,
+                        device=device
+                    )
+                    
+                    # Store in history
+                    history['jacobian_sv_max'].append(sv_stats['sv_max'])
+                    history['jacobian_sv_min'].append(sv_stats['sv_min'])
+                    history['jacobian_sv_nonzero'].append(sv_stats['sv_nonzero'])
+                    history['jacobian_condition_number'].append(sv_stats['condition_number'])
+                    history['jacobian_epochs'].append(epoch)
+                    
+                    # Log to TensorBoard
+                    if writer is not None:
+                        writer.add_scalar('jacobian/sv_max', sv_stats['sv_max'], epoch)
+                        writer.add_scalar('jacobian/sv_min', sv_stats['sv_min'], epoch)
+                        writer.add_scalar('jacobian/sv_nonzero', sv_stats['sv_nonzero'], epoch)
+                        writer.add_scalar('jacobian/condition_number', sv_stats['condition_number'], epoch)
+                        
+                        # Optionally log full distribution of singular values
+                        if len(sv_stats.get('sv_all', [])) > 0:
+                            writer.add_histogram('jacobian/singular_values', 
+                                                np.array(sv_stats['sv_all']), epoch)
+                    
+                    if verbose and (epoch % max(1, n_epochs // 10) == 0 or epoch == 0):
+                        print(f"  → Jacobian: σ_max={sv_stats['sv_max']:.2e}, "
+                              f"σ_min={sv_stats['sv_min']:.2e}, "
+                              f"cond={sv_stats['condition_number']:.2e}")
+                        
+                except Exception as e:
+                    warnings.warn(f"Failed to compute Jacobian singular values at epoch {epoch}: {e}")
+            
             # Step the learning rate scheduler
             if X_val is not None:
                 scheduler.step(avg_val_loss)
@@ -1302,8 +1517,8 @@ def example_torch():
     
     # Generate synthetic data
     torch.manual_seed(42)
-    n_samples_train = 1000
-    n_samples_val = 10
+    n_samples_train = 100000
+    n_samples_val = 1000
     n_phases = 10
     n_control_inputs = 1
     n_NN_inputs = 3
@@ -1351,9 +1566,10 @@ def example_torch():
         early_stopping_min_delta=1e-4,
         batch_size=n_samples_train,
         device=device,
-        verbose=False,
+        verbose=True,
         tensorboard_logdir=tensorboard_logdir,
         log_histograms=False,
+        track_jacobian_sv=True,
         save_model=True,
         save_model_path=models_dir
         
