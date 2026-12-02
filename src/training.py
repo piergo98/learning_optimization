@@ -58,7 +58,10 @@ class NonNegative(nn.Module):
 # ============================================================================
 
 if TORCH_AVAILABLE:
-    from torch.utils.tensorboard import SummaryWriter
+    try:
+        from torch.utils.tensorboard import SummaryWriter
+    except ImportError:
+        SummaryWriter = None
     
     class SwiLinNN(nn.Module):
         """
@@ -88,13 +91,30 @@ if TORCH_AVAILABLE:
             n_phases: int = 80,
             activation: str = 'relu',
             output_activation: str = 'linear',
-            nonnegative_weights: Optional[List[int]] = None
+            nonnegative_weights: Optional[List[int]] = None,
+            system: Optional[SwiLin] = None,
+            control_bounds=(-1.0, 1.0),
+            duration_bounds=None
         ):
             super(SwiLinNN, self).__init__()
             
             # Build switched linear problem
             self.n_phases = n_phases
-            self.sys = self.switched_problem(self.n_phases)
+            self.sys = system if system is not None else self.switched_problem(self.n_phases)
+            if self.sys.n_phases != n_phases:
+                raise ValueError("system.n_phases must equal n_phases")
+            self.time_horizon = self.sys.time_horizon
+            self.control_bounds = control_bounds
+            self.duration_bounds = duration_bounds or (1e-8, self.time_horizon / 10)
+            lo, hi = self.duration_bounds
+            if lo < 0 or hi < lo or n_phases * lo > self.time_horizon or n_phases * hi < self.time_horizon:
+                raise ValueError("Infeasible duration bounds: require N*lower <= T <= N*upper")
+            if len(layer_sizes) < 2 or layer_sizes[0] != self.sys.n_states or layer_sizes[-1] != n_phases * (self.sys.n_inputs + 1):
+                raise ValueError("layer_sizes must match the system state and decision dimensions")
+            if activation not in ('relu', 'tanh', 'sigmoid', 'elu'):
+                raise ValueError("Unsupported hidden activation")
+            if output_activation != 'linear':
+                raise ValueError("Policy outputs must be linear logits; decode applies constraints")
             
             self.layer_sizes = layer_sizes
             self.activation = activation
@@ -189,6 +209,22 @@ if TORCH_AVAILABLE:
             
             return x, acts
         
+        def decode(self, output):
+            """Map logits to the same control/duration bounds as the OCSLC OCP."""
+            from .optimal_control import bounded_durations
+            count = self.n_phases * self.sys.n_inputs
+            lower = torch.as_tensor(self.control_bounds[0], dtype=output.dtype, device=output.device)
+            upper = torch.as_tensor(self.control_bounds[1], dtype=output.dtype, device=output.device)
+            if torch.any(upper <= lower):
+                raise ValueError("Control upper bounds must exceed lower bounds")
+            controls = output[..., :count].reshape(*output.shape[:-1], self.n_phases, self.sys.n_inputs)
+            controls = (upper + lower) / 2 + (upper - lower) / 2 * torch.tanh(controls)
+            durations = bounded_durations(output[..., count:], self.time_horizon, *self.duration_bounds)
+            return controls, durations
+
+        def policy(self, x):
+            return self.decode(self(x)[0])
+
         def get_flat_params(self):
             """Get flattened network parameters."""
             params = []
@@ -211,640 +247,28 @@ if TORCH_AVAILABLE:
                 path: filesystem path where to save the state_dict (e.g. 'model.pt').
             """
             # Ensure parent directory exists
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
             torch.save(self.state_dict(), path)
     
-    def evaluate_cost_functional(swi: SwiLin, u_all: torch.Tensor, delta_all: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
-        """
-        Pure functional evaluation of the LQR-style cost.
-        Args:
-        swi: SwiLin instance (used only for A,B,Q,R and helper functions)
-        u_all: tensor shape (n_phases, n_inputs)
-        delta_all: tensor shape (n_phases,) or (n_phases,1)
-        x0: tensor shape (n_states,) or (n_states,1)
-        Returns:
-        J: scalar tensor (dtype/device consistent with inputs)
-        """
-        device = u_all.device if torch.is_tensor(u_all) else swi.device
-        dtype = u_all.dtype if torch.is_tensor(u_all) else swi.dtype
+    def evaluate_cost_functional(swi, u_all, delta_all, x0):
+        """Single-sample OCSLC objective, sharing the batched implementation."""
+        from .optimal_control import evaluate_cost
+        return evaluate_cost(swi, u_all.reshape(1, swi.n_phases, swi.n_inputs),
+                             delta_all.reshape(1, swi.n_phases), x0.reshape(1, swi.n_states))[0]
+
+    def evaluate_cost_functional_batch(swi, u_all_batch, delta_all_batch, x0_batch):
+        from .optimal_control import evaluate_cost
+        return evaluate_cost(swi, u_all_batch, delta_all_batch, x0_batch)
+
+    def evaluate_gradient_batch(swi, u_all_batch, delta_all_batch, x0_batch):
+        """Exact derivatives of the implemented cost (not a quadrature approximation)."""
+        with torch.enable_grad():
+            u = u_all_batch if u_all_batch.requires_grad else u_all_batch.detach().requires_grad_(True)
+            d = delta_all_batch if delta_all_batch.requires_grad else delta_all_batch.detach().requires_grad_(True)
+            J = evaluate_cost_functional_batch(swi, u, d, x0_batch)
+            grads = torch.autograd.grad(J.sum(), (u, d), create_graph=True, allow_unused=True)
+            return tuple(torch.zeros_like(v) if g is None else g for g, v in zip(grads, (u, d)))
 
-        n_ph = swi.n_phases
-        n_x = swi.n_states
-        n_u = swi.n_inputs
-
-        # ensure shapes
-        u_all = u_all.to(device=device, dtype=dtype)
-        delta_all = delta_all.view(n_ph).to(device=device, dtype=dtype)
-        x = x0.to(device=device, dtype=dtype).reshape(n_x, 1)  # column
-
-        # Local container for Ei, phi_f_i, Li, Mi, Ri, Hi if needed
-        Es = []
-        phi_fs = []
-        Lis = []
-        Mis = []
-        Ris = []
-
-        for i in range(n_ph):
-            u_i = u_all[i].reshape(-1) if n_u > 0 else None
-            delta_i = delta_all[i]
-
-            # mat_exp_prop returns different tuples depending on auto; adapt:
-            out = swi.mat_exp_prop(i, u_i, delta_i)
-            # for 'exp' non-autonomous our implementation returns (Ei, phi_f_i, Hi, Li, Mi, Ri)
-            if not swi.auto:
-                Ei, phi_f_i, Hi, Li, Mi, Ri = out
-                # phi_f_i returned as column vector (n_x x 1) in the file; ensure shape
-                phi_f_i = phi_f_i.reshape(n_x, 1)
-            else:
-                Ei, Li = out
-                phi_f_i = torch.zeros((n_x, 1), device=device, dtype=dtype)
-                Mi = torch.zeros((n_x, n_u), device=device, dtype=dtype) if n_u > 0 else None
-                Ri = torch.zeros((n_u, n_u), device=device, dtype=dtype) if n_u > 0 else None
-
-            Es.append(Ei)
-            phi_fs.append(phi_f_i)
-            Lis.append(Li)
-            Mis.append(Mi)
-            Ris.append(Ri)
-
-        # Backward pass to compute S_0 (local, no mutation):
-        # Terminal cost augmentation
-        Eterm = swi.E_term.to(device=device, dtype=dtype)
-        S_prev = 0.5 * torch.block_diag(Eterm, torch.zeros(1, 1, device=device, dtype=dtype))
-
-        for i in range(n_ph - 1, -1, -1):
-            Ei = Es[i]
-            phi_f_i = phi_fs[i]
-            Li = Lis[i]
-            Mi = Mis[i]
-            Ri = Ris[i]
-
-            # build S_int like in _S_matrix_exp
-            S_int = torch.zeros((n_x + 1, n_x + 1), device=device, dtype=dtype)
-            S_int[:n_x, :n_x] = Li
-            if n_u > 0:
-                ui_col = u_all[i].reshape(-1, 1)
-                Mi_ui = Mi @ ui_col
-                S_int[:n_x, n_x:] = Mi_ui
-                S_int[n_x:, :n_x] = Mi_ui.T
-                S_int[n_x:, n_x:] = ui_col.T @ Ri @ ui_col
-
-            # transition matrix phi (n_x+1 x n_x+1)
-            phi_i = swi.transition_matrix(Ei, phi_f_i)
-
-            S_curr = 0.5 * S_int + (phi_i.T @ S_prev @ phi_i)
-            S_prev = S_curr
-
-        S0 = S_prev  # S at time 0
-
-        # Forward propagate states locally (to compute state-dependent term)
-        x_curr = x
-        for i in range(n_ph):
-            Ei = Es[i]
-            phi_f_i = phi_fs[i]
-            if n_u > 0:
-                ui_col = u_all[i].reshape(-1, 1)
-                x_next = Ei @ x_curr + (phi_f_i)  # phi_f_i already includes multiplication by u in mat_exp_prop
-            else:
-                x_next = Ei @ x_curr
-            x_curr = x_next
-
-        x0_aug = torch.cat([x.reshape(-1, 1), torch.ones(1, 1, device=device, dtype=dtype)], dim=0)
-
-        # Control cost G
-        if n_u > 0:
-            # per-phase u^T R u * delta
-            G_terms = []
-            Rmat = swi.R.to(device=device, dtype=dtype)
-            for i in range(n_ph):
-                ui = u_all[i].reshape(-1, 1)
-                G_terms.append(0.5 * (ui.T @ Rmat @ ui) * delta_all[i])
-            G0 = sum(G_terms)
-        else:
-            G0 = torch.tensor(0.0, device=device, dtype=dtype)
-
-        J = 0.5 * (x0_aug.T @ S0 @ x0_aug) + G0
-        # Return scalar tensor
-        return J.squeeze()
-    
-    def evaluate_cost_functional_batch(
-        swi: SwiLin,
-        u_all_batch: torch.Tensor,
-        delta_all_batch: torch.Tensor,
-        x0_batch: torch.Tensor,
-    ) -> torch.Tensor:
-        """
-        Vectorized evaluation of the LQR-style cost over a batch.
-
-        Args:
-            swi: SwiLin instance (used for model matrices and helpers)
-            u_all_batch: tensor shape (B, n_phases, n_inputs)
-            delta_all_batch: tensor shape (B, n_phases)
-            x0_batch: tensor shape (B, n_states)
-
-        Returns:
-            J_batch: tensor shape (B,) with per-sample costs
-        """
-        device = u_all_batch.device if torch.is_tensor(u_all_batch) else swi.device
-        dtype = u_all_batch.dtype if torch.is_tensor(u_all_batch) else swi.dtype
-
-        B = u_all_batch.shape[0]
-        n_ph = swi.n_phases
-        n_x = swi.n_states
-        n_u = swi.n_inputs
-
-        # Ensure tensors on correct device/dtype
-        u_all_batch = u_all_batch.to(device=device, dtype=dtype)
-        delta_all_batch = delta_all_batch.to(device=device, dtype=dtype).view(B, n_ph)
-        x0_batch = x0_batch.to(device=device, dtype=dtype).view(B, n_x)
-
-        # Containers per phase (each element will be batch-shaped)
-        Es = [None] * n_ph
-        phi_fs = [None] * n_ph
-        Lis = [None] * n_ph
-        Mis = [None] * n_ph
-        Ris = [None] * n_ph
-
-        # Useful constants
-        Q = swi.Q.to(dtype=dtype, device=device)
-        R = swi.R.to(dtype=dtype, device=device) if n_u > 0 else None
-        Eterm = swi.E_term.to(dtype=dtype, device=device)
-
-        # For each phase compute batched matrices
-        for i in range(n_ph):
-            A = swi.A[i].to(dtype=dtype, device=device)
-            Bmat = swi.B[i].to(dtype=dtype, device=device) if n_u > 0 else None
-
-            # Build big C matrix once (same across batch) as in _mat_exp_prop_exp
-            if not swi.auto:
-                m = n_u
-                Mdim = 3 * n_x + m
-                C_base = torch.zeros((Mdim, Mdim), dtype=dtype, device=device)
-                C_base[:n_x, :n_x] = -A.T
-                C_base[:n_x, n_x:2*n_x] = torch.eye(n_x, dtype=dtype, device=device)
-                C_base[n_x:2*n_x, n_x:2*n_x] = -A.T
-                C_base[n_x:2*n_x, 2*n_x:3*n_x] = Q
-                C_base[2*n_x:3*n_x, 2*n_x:3*n_x] = A
-                C_base[2*n_x:3*n_x, 3*n_x:] = Bmat
-
-                # Create batch of C scaled by delta
-                deltas_i = delta_all_batch[:, i].view(B, 1, 1)
-                C_batch = C_base.unsqueeze(0) * deltas_i
-
-                # Batched matrix exponential
-                exp_C = torch.linalg.matrix_exp(C_batch)
-
-                # Extract pieces
-                F3 = exp_C[:, 2*n_x:3*n_x, 2*n_x:3*n_x]  # (B, n_x, n_x)
-                G2 = exp_C[:, n_x:2*n_x, 2*n_x:3*n_x]  # (B, n_x, n_x)
-                G3 = exp_C[:, 2*n_x:3*n_x, 3*n_x:]      # (B, n_x, m)
-                H2 = exp_C[:, n_x:2*n_x, 3*n_x:]       # (B, n_x, m)
-                K1 = exp_C[:, :n_x, 3*n_x:]            # (B, n_x, m)
-
-                Ei_batch = F3
-                Li_batch = torch.matmul(F3.transpose(-1, -2), G2)
-
-                # phi_f_i = phi_f_i_ @ ui for each sample
-                ui_batch = u_all_batch[:, i, :].view(B, n_u, 1) if n_u > 0 else None
-                if n_u > 0:
-                    phi_f_i_ = G3  # (B, n_x, m)
-                    # phi_f: (B, n_x, 1)
-                    phi_f_batch = torch.matmul(phi_f_i_, ui_batch)
-
-                    # Mi = F3.T @ H2 -> (B, n_x, m)
-                    Mi_batch = torch.matmul(F3.transpose(-1, -2), H2)
-
-                    # Ri: temp = B.T @ F3.T @ K1  -> (B, m, m)
-                    # compute F3.T @ K1 -> (B, n_x, m)
-                    tmp = torch.matmul(F3.transpose(-1, -2), K1)
-                    # Bmat.T (m,n_x) @ tmp (B, n_x, m) -> (B, m, m)
-                    temp = torch.matmul(Bmat.T.unsqueeze(0), tmp)
-                    Ri_batch = temp + temp.transpose(-1, -2)
-                else:
-                    phi_f_batch = torch.zeros((B, n_x, 1), device=device, dtype=dtype)
-                    Mi_batch = torch.zeros((B, n_x, 0), device=device, dtype=dtype)
-                    Ri_batch = torch.zeros((B, 0, 0), device=device, dtype=dtype)
-
-                Es[i] = Ei_batch
-                phi_fs[i] = phi_f_batch
-                Lis[i] = Li_batch
-                Mis[i] = Mi_batch
-                Ris[i] = Ri_batch
-            else:
-                # Autonomous case: simpler (Ei depends only on delta)
-                deltas_i = delta_all_batch[:, i].view(B, 1, 1)
-                Ei_batch = torch.linalg.matrix_exp(A.unsqueeze(0) * deltas_i)
-                Li_batch = torch.zeros((B, n_x, n_x), device=device, dtype=dtype)
-                Es[i] = Ei_batch
-                phi_fs[i] = torch.zeros((B, n_x, 1), device=device, dtype=dtype)
-                Lis[i] = Li_batch
-                Mis[i] = torch.zeros((B, n_x, 0), device=device, dtype=dtype)
-                Ris[i] = torch.zeros((B, 0, 0), device=device, dtype=dtype)
-
-        # Backward recursion to compute S0 per sample
-        # Initialize S_prev as (B, n_x+1, n_x+1)
-        E_aug = torch.zeros((n_x+1, n_x+1), device=device, dtype=dtype)
-        E_aug[:n_x, :n_x] = Eterm
-        S_prev = 0.5 * E_aug.unsqueeze(0).expand(B, n_x+1, n_x+1).clone()
-
-        for i in range(n_ph-1, -1, -1):
-            Ei_b = Es[i]
-            phi_f_b = phi_fs[i]
-            Li_b = Lis[i]
-            Mi_b = Mis[i]
-            Ri_b = Ris[i]
-
-            # Build S_int batch
-            S_int = torch.zeros((B, n_x+1, n_x+1), device=device, dtype=dtype)
-            S_int[:, :n_x, :n_x] = Li_b
-
-            if n_u > 0:
-                ui_col = u_all_batch[:, i, :].view(B, n_u, 1)
-                # Mi_b: (B, n_x, n_u) -> Mi_ui: (B, n_x, 1)
-                Mi_ui = torch.matmul(Mi_b, ui_col)
-                S_int[:, :n_x, n_x:] = Mi_ui
-                S_int[:, n_x:, :n_x] = Mi_ui.transpose(-1, -2)
-                # scalar term: ui^T Ri ui -> (B,1,1)
-                tmp = torch.matmul(Ri_b, ui_col)  # (B, n_u, 1)
-                uiRiui = torch.matmul(ui_col.transpose(-1, -2), tmp)  # (B,1,1)
-                S_int[:, n_x:, n_x:] = uiRiui
-
-            # Build phi batch (B, n_x+1, n_x+1)
-            phi = torch.zeros((B, n_x+1, n_x+1), device=device, dtype=dtype)
-            phi[:, :n_x, :n_x] = Ei_b
-            phi[:, :n_x, n_x:n_x+1] = phi_f_b
-            phi[:, -1, -1] = 1.0
-
-            # S_curr = 0.5*S_int + phi^T * S_prev * phi
-            S_curr = 0.5 * S_int + torch.matmul(phi.transpose(-1, -2), torch.matmul(S_prev, phi))
-            S_prev = S_curr
-
-        S0_batch = S_prev
-
-        # # Forward propagate states for each sample
-        # x_curr = x0_batch.view(B, n_x, 1)
-        # for i in range(n_ph):
-        #     Ei_b = Es[i]
-        #     phi_f_b = phi_fs[i]
-        #     if n_u > 0:
-        #         # Ei_b: (B,n_x,n_x), x_curr: (B,n_x,1) -> (B,n_x,1)
-        #         x_next = torch.matmul(Ei_b, x_curr) + phi_f_b
-        #     else:
-        #         x_next = torch.matmul(Ei_b, x_curr)
-        #     x_curr = x_next
-
-        # Augment x0 for bilinear form
-        x0_aug = torch.cat([x0_batch.view(B, n_x, 1), torch.ones((B, 1, 1), device=device, dtype=dtype)], dim=1)
-
-        # Compute quadratic term: 0.5 * x0_aug^T * S0 * x0_aug -> (B,1,1)
-        quad = torch.matmul(x0_aug.transpose(-1, -2), torch.matmul(S0_batch, x0_aug)).squeeze(-1).squeeze(-1)
-
-        # Compute G per sample
-        if n_u > 0:
-            # u_all_batch: (B, n_ph, n_u)
-            per_phase_terms = []
-            for i in range(n_ph):
-                u_b = u_all_batch[:, i, :]  # (B, n_u)
-                # (B, n_u) @ (n_u,n_u) -> (B, n_u)
-                uR = torch.matmul(u_b, R)
-                per = (uR * u_b).sum(dim=1)  # (B,)
-                per_phase_terms.append(0.5 * per * delta_all_batch[:, i])
-
-            G0 = torch.stack(per_phase_terms, dim=1).sum(dim=1)  # (B,)
-        else:
-            G0 = torch.zeros(B, device=device, dtype=dtype)
-
-        J_batch = 0.5 * quad + G0
-        return J_batch
-    
-    def evaluate_gradient_batch(
-        swi: SwiLin,
-        u_all_batch: torch.Tensor,
-        delta_all_batch: torch.Tensor,
-        x0_batch: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Vectorized evaluation of the gradient of the LQR-style cost over a batch.
-
-        Args:
-            swi: SwiLin instance (used for model matrices and helpers)
-            u_all_batch: tensor shape (B, N_PHASES, n_inputs)
-            delta_all_batch: tensor shape (B, N_PHASES)
-            x0_batch: tensor shape (B, n_states)
-        Returns:
-            grad_u_batch: tensor shape (B, N_PHASES, n_inputs)
-            grad_delta_batch: tensor shape (B, N_PHASES)
-        """
-        device = u_all_batch.device if torch.is_tensor(u_all_batch) else swi.device
-        dtype = u_all_batch.dtype if torch.is_tensor(u_all_batch) else swi.dtype
-
-        B = u_all_batch.shape[0]
-        n_ph = swi.n_phases
-        n_x = swi.n_states
-        n_u = swi.n_inputs
-
-        # Ensure tensors on correct device/dtype
-        u_all_batch = u_all_batch.to(device=device, dtype=dtype)
-        delta_all_batch = delta_all_batch.to(device=device, dtype=dtype).view(B, n_ph)
-        x0_batch = x0_batch.to(device=device, dtype=dtype).view(B, n_x)
-        
-        time_steps = 256  # Number of steps for numerical integration
-        num_steps = 256   # Number of steps for inner numerical integration
-        
-        # Ensure time_steps is a tensor constant for graph compatibility
-        time_steps_t = torch.tensor(time_steps, dtype=dtype, device=device)
-        num_steps_t = torch.tensor(num_steps, dtype=dtype, device=device)
-
-        # Containers per phase (each element will be batch-shaped)
-        # Pre-allocate tensors to maintain computational graph
-        Es = []
-        phi_fs = []
-        Lis = []
-        Mis = []
-        Ris = []
-        Hi = []
-        
-        # Container for S, C, D, and N matrices
-        S = []
-        C = []
-        D = []
-        N = []
-
-        # Useful constants - extend Q to (n_x+1, n_x+1) for augmented state
-        Q_base = swi.Q.to(dtype=dtype, device=device)
-        R = swi.R.to(dtype=dtype, device=device) if n_u > 0 else None
-        Eterm = swi.E_term.to(dtype=dtype, device=device)
-        
-        # Create augmented Q matrix (n_x+1, n_x+1) with Q in top-left corner
-        Q = torch.zeros((n_x+1, n_x+1), dtype=dtype, device=device)
-        Q[:n_x, :n_x] = Q_base
-
-        # For each phase compute batched matrices
-        for i in range(n_ph):
-            A = swi.A[i].to(dtype=dtype, device=device)
-            Bmat = swi.B[i].to(dtype=dtype, device=device) if n_u > 0 else None
-
-            # Build big C matrix once (same across batch) as in _mat_exp_prop_exp
-            if not swi.auto:
-                m = n_u
-                Mdim = 3 * n_x + m
-                C_base = torch.zeros((Mdim, Mdim), dtype=dtype, device=device)
-                C_base[:n_x, :n_x] = -A.T
-                C_base[:n_x, n_x:2*n_x] = torch.eye(n_x, dtype=dtype, device=device)
-                C_base[n_x:2*n_x, n_x:2*n_x] = -A.T
-                C_base[n_x:2*n_x, 2*n_x:3*n_x] = Q_base
-                C_base[2*n_x:3*n_x, 2*n_x:3*n_x] = A
-                C_base[2*n_x:3*n_x, 3*n_x:] = Bmat
-                
-                # Create batch of C scaled by delta
-                deltas_i = delta_all_batch[:, i].view(B, 1, 1)
-                C_batch = C_base.unsqueeze(0) * deltas_i
-
-                # Batched matrix exponential
-                exp_C = torch.linalg.matrix_exp(C_batch)
-
-                # Extract pieces
-                F3 = exp_C[:, 2*n_x:3*n_x, 2*n_x:3*n_x]  # (B, n_x, n_x)
-                G2 = exp_C[:, n_x:2*n_x, 2*n_x:3*n_x]  # (B, n_x, n_x)
-                G3 = exp_C[:, 2*n_x:3*n_x, 3*n_x:]      # (B, n_x, m)
-                H2 = exp_C[:, n_x:2*n_x, 3*n_x:]       # (B, n_x, m)
-                K1 = exp_C[:, :n_x, 3*n_x:]            # (B, n_x, m)
-
-                Ei_batch = F3
-                Li_batch = torch.matmul(F3.transpose(-1, -2), G2)
-
-                # phi_f_i = phi_f_i_ @ ui for each sample
-                ui_batch = u_all_batch[:, i, :].view(B, n_u, 1) if n_u > 0 else None
-                if n_u > 0:
-                    phi_f_i_ = G3  # (B, n_x, m)
-                    # phi_f: (B, n_x, 1)
-                    phi_f_batch = torch.matmul(phi_f_i_, ui_batch)
-
-                    # Mi = F3.T @ H2 -> (B, n_x, m)
-                    Mi_batch = torch.matmul(F3.transpose(-1, -2), H2)
-
-                    # Ri: temp = B.T @ F3.T @ K1  -> (B, m, m)
-                    # compute F3.T @ K1 -> (B, n_x, m)
-                    tmp = torch.matmul(F3.transpose(-1, -2), K1)
-                    # Bmat.T (m,n_x) @ tmp (B, n_x, m) -> (B, m, m)
-                    temp = torch.matmul(Bmat.T.unsqueeze(0), tmp)
-                    Ri_batch = temp + temp.transpose(-1, -2)
-                    
-                    # Create batched H matrix for this mode: shape (B, n_u, n_x+1, n_x+1)
-                    Hi_batch = torch.zeros((B, n_u, n_x+1, n_x+1), dtype=dtype, device=device)
-                    for k in range(n_u):
-                        # phi_f_i_ has shape (B, n_x, n_u); put its k-th column into the top-right column
-                        Hi_batch[:, k, :n_x, n_x] = phi_f_i_[:, :, k]
-                    
-                    # Compute the D matrix for this phase
-                    D_i = torch.zeros((B, n_u, n_x+1, n_x+1), dtype=dtype, device=device)
-                    
-                    # Get the delta for this specific phase
-                    deltas_i = delta_all_batch[:, i]  # (B,)
-                    
-                    # eta grid for integrating over [0, delta] - batched version
-                    # Shape: (time_steps + 1, B)
-                    eta_vals = torch.linspace(0, 1, steps=time_steps + 1, device=device, dtype=dtype)
-                    eta_grid = eta_vals.unsqueeze(1) * deltas_i.unsqueeze(0)  # (time_steps+1, B)
-                    d_eta = deltas_i / time_steps
-                    
-                    for ti in range(time_steps + 1):
-                        eta = eta_grid[ti]  # (B,)
-                        # phi_a_t = expm(A, eta)  - batched version
-                        # A * eta needs broadcasting: A (n,n), eta (B,) -> (B,n,n)
-                        A_scaled = A.unsqueeze(0) * eta.view(B, 1, 1)
-                        phi_a = torch.linalg.matrix_exp(A_scaled)  # (B,n,n)
-
-                        # phi_f_t = compute_integral(A, B, 0, eta) - batched
-                        # s values for each batch element
-                        s_vals = torch.linspace(0, 1, steps=num_steps + 1, device=A.device, dtype=A.dtype)
-                        s_grid = s_vals.unsqueeze(1) * eta.unsqueeze(0)  # (num_steps+1, B)
-                        ds = eta / num_steps  # (B,)
-
-                        # exp(A*(eta - s_j)) B for each s_j - fully batched
-                        # eta (B,), s_grid (num_steps+1, B) -> eta - s (num_steps+1, B)
-                        eta_minus_s = eta.unsqueeze(0) - s_grid  # (num_steps+1, B)
-                        # Need (num_steps+1, B, n, n) matrix exponentials
-                        A_diff = A.unsqueeze(0).unsqueeze(0) * eta_minus_s.view(num_steps+1, B, 1, 1)
-                        E_all = torch.linalg.matrix_exp(A_diff)  # (num_steps+1, B, n, n)
-                        # E @ Bmat for all: (num_steps+1, B, n, n) @ (n, m) -> (num_steps+1, B, n, m)
-                        vals = torch.matmul(E_all, Bmat.unsqueeze(0).unsqueeze(0))  # (num_steps+1, B, n, m)
-
-                        # trapezoid along time dimension (dim=0)
-                        trapz_weights = torch.ones(num_steps + 1, device=device, dtype=dtype)
-                        trapz_weights[0] = 0.5
-                        trapz_weights[-1] = 0.5
-                        # Weighted sum: (num_steps+1, B, n, m) * (num_steps+1, 1, 1, 1)
-                        weighted_vals = vals * trapz_weights.view(-1, 1, 1, 1)
-                        phi_f_int = ds.view(1, B, 1, 1) * weighted_vals.sum(dim=0)  # (B, n, m)
-
-                        # phi_t = transition_matrix(phi_a_t, phi_f_t@ui) - batched
-                        # phi_f_int (B,n,m), ui (B,m,1) -> phi_fu (B,n,1)
-                        phi_fu = torch.matmul(phi_f_int, ui_batch)  # (B, n, 1)
-                        # Construct Phi (B, n_x+1, n_x+1)
-                        Phi = torch.zeros((B, n_x + 1, n_x + 1), device=device, dtype=dtype)
-                        Phi[:, :n_x, :n_x] = phi_a
-                        Phi[:, :n_x, n_x] = phi_fu.squeeze(-1)
-                        Phi[:, n_x, n_x] = 1.0
-
-                        # trapezoid weight
-                        w = 0.5 if (ti == 0 or ti == time_steps) else 1.0
-
-                        # For each control channel k, form Hij and integrand - vectorized
-                        # phi_f_int has shape (B, n_x, m)
-                        for k in range(n_u):
-                            # Hij (B, n_x+1, n_x+1) with last column from kth column of phi_f_int
-                            Hij = torch.zeros((B, n_x + 1, n_x + 1), device=device, dtype=dtype)
-                            Hij[:, :n_x, n_x] = phi_f_int[:, :, k]  # (B, n_x)
-
-                            # arg = Hij^T @ Q @ Phi + Phi^T @ Q @ Hij - batched matmul
-                            # Q is (n_x+1, n_x+1), broadcast to batch
-                            Q_ext = Q.unsqueeze(0)  # (1, n_x+1, n_x+1)
-                            term1 = torch.matmul(torch.matmul(Hij.transpose(-2, -1), Q_ext), Phi)  # (B, n_x+1, n_x+1)
-                            term2 = torch.matmul(torch.matmul(Phi.transpose(-2, -1), Q_ext), Hij)  # (B, n_x+1, n_x+1)
-                            arg = term1 + term2
-
-                            integrand = 0.5 * arg  # (B, n_x+1, n_x+1)
-                            D_i[:, k] = D_i[:, k] + w * integrand
-
-                    # Finish trapezoid integration over eta - batched
-                    D_i = d_eta.view(B, 1, 1, 1) * D_i  # (B, n_u, n_x+1, n_x+1)
-                    
-                else:
-                    phi_f_batch = torch.zeros((B, n_x, 1), device=device, dtype=dtype)
-                    Mi_batch = torch.zeros((B, n_x, 0), device=device, dtype=dtype)
-                    Ri_batch = torch.zeros((B, 0, 0), device=device, dtype=dtype)
-                    Hi_batch = torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device)
-                    D_i = torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device)
-
-                Es.append(Ei_batch)
-                phi_fs.append(phi_f_batch)
-                Lis.append(Li_batch)
-                Mis.append(Mi_batch)
-                Ris.append(Ri_batch)
-                Hi.append(Hi_batch)
-                D.append(D_i)
-            else:
-                # Autonomous case: simpler (Ei depends only on delta)
-                deltas_i = delta_all_batch[:, i].view(B, 1, 1)
-                Ei_batch = torch.linalg.matrix_exp(A.unsqueeze(0) * deltas_i)
-                Li_batch = torch.zeros((B, n_x, n_x), device=device, dtype=dtype)
-                Es.append(Ei_batch)
-                phi_fs.append(torch.zeros((B, n_x, 1), device=device, dtype=dtype))
-                Lis.append(Li_batch)
-                Mis.append(torch.zeros((B, n_x, 0), device=device, dtype=dtype))
-                Ris.append(torch.zeros((B, 0, 0), device=device, dtype=dtype))
-                Hi.append(torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device))
-                D.append(torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device))
-                
-        # Backward recursion to compute S0 per sample
-        # Initialize S_prev as (B, n_x+1, n_x+1)
-        E_aug = torch.zeros((n_x+1, n_x+1), device=device, dtype=dtype)
-        E_aug[:n_x, :n_x] = Eterm
-        S_terminal = 0.5 * E_aug.unsqueeze(0).expand(B, n_x+1, n_x+1).clone()
-        
-        # Pre-allocate S list with terminal condition at the end
-        S_list = [None] * (n_ph + 1)
-        S_list[n_ph] = S_terminal
-        S_prev = S_terminal
-
-        for i in range(n_ph-1, -1, -1):
-            Ei_b = Es[i]
-            phi_f_b = phi_fs[i]
-            Li_b = Lis[i]
-            Mi_b = Mis[i]
-            Ri_b = Ris[i]
-
-            # Build S_int batch
-            S_int = torch.zeros((B, n_x+1, n_x+1), device=device, dtype=dtype)
-            S_int[:, :n_x, :n_x] = Li_b
-
-            if n_u > 0:
-                ui_col = u_all_batch[:, i, :].view(B, n_u, 1)
-                # Mi_b: (B, n_x, n_u) -> Mi_ui: (B, n_x, 1)
-                Mi_ui = torch.matmul(Mi_b, ui_col)
-                S_int[:, :n_x, n_x:] = Mi_ui
-                S_int[:, n_x:, :n_x] = Mi_ui.transpose(-1, -2)
-                # scalar term: ui^T Ri ui -> (B,1,1)
-                tmp = torch.matmul(Ri_b, ui_col)  # (B, n_u, 1)
-                uiRiui = torch.matmul(ui_col.transpose(-1, -2), tmp)  # (B,1,1)
-                S_int[:, n_x:, n_x:] = uiRiui
-
-            # Build phi batch (B, n_x+1, n_x+1)
-            phi = torch.zeros((B, n_x+1, n_x+1), device=device, dtype=dtype)
-            phi[:, :n_x, :n_x] = Ei_b
-            phi[:, :n_x, n_x:n_x+1] = phi_f_b
-            phi[:, -1, -1] = 1.0
-
-            # S_curr = 0.5*S_int + phi^T * S_prev * phi
-            S_curr = 0.5 * S_int + torch.matmul(phi.transpose(-1, -2), torch.matmul(S_prev, phi))
-            S_list[i] = S_curr
-            S_prev = S_curr
-            
-        S0_batch = S_prev
-
-        # Compute the C and N matrices
-        C_list = []
-        N_list = []
-        
-        for i in range(n_ph):
-            A = swi.A[i].to(dtype=dtype, device=device)
-            Bmat = swi.B[i].to(dtype=dtype, device=device) if n_u > 0 else None
-            # Build batched F to preserve autograd (shape: B x (n_x+1) x (n_x+1))
-            F = torch.zeros((B, n_x+1, n_x+1), dtype=dtype, device=device)
-            # Top-left block: A (broadcasted across batch)
-            F[:, :n_x, :n_x] = A.unsqueeze(0).expand(B, n_x, n_x)
-            # Top-right column: B @ u (batched)
-            if n_u > 0:
-                ui_col = u_all_batch[:, i, :].view(B, n_u, 1)
-                F[:, :n_x, n_x:n_x+1] = torch.matmul(Bmat.unsqueeze(0), ui_col)
-            
-            # Extract the S matrix of the next phase
-            S_next = S_list[i+1]
-            H_i = Hi[i]
-            
-            # C_i: batched computation
-            Q_batch = Q.unsqueeze(0)  # (1, n_x+1, n_x+1)
-            C_i = 0.5 * Q_batch + torch.matmul(F.transpose(-2, -1), S_next) + torch.matmul(S_next, F)
-            C_list.append(C_i)
-            
-            # N matrices for each control input
-            N_i_list = []
-            for j in range(n_u):
-                Hij = H_i[:, j, :, :]  # (B, n_x+1, n_x+1)
-                # Compute N matrix
-                Nij = torch.matmul(Hij.transpose(-2, -1), S_next) + torch.matmul(S_next, Hij)
-                N_i_list.append(Nij)
-            
-            if n_u > 0:
-                N_list.append(torch.stack(N_i_list, dim=1))  # (B, n_u, n_x+1, n_x+1)
-            else:
-                N_list.append(torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device))
-        
-        # Compute gradients from C and N matrices
-        grad_u_batch = torch.zeros((B, n_ph, n_u), dtype=dtype, device=device)
-        grad_delta_batch = torch.zeros((B, n_ph), dtype=dtype, device=device)
-        
-        for i in range(n_ph):
-            C_i = C_list[i]  # (B, n_x+1, n_x+1)
-            N_i = N_list[i]  # (B, n_u, n_x+1, n_x+1)
-            D_i = D[i]  # (B, n_u, n_x+1, n_x+1)
-            
-            # Build augmented state for this phase
-            # We need to track state through phases - simplified version
-            # grad_u is derived from C matrix structure
-            if n_u > 0:
-                # Extract gradients w.r.t. controls from C matrix
-                # C has contribution from control inputs in the (n_x, n_x+1) positions
-                grad_u_batch[:, i, :] = C_i[:, :n_x, n_x].sum(dim=1, keepdim=True).expand(-1, n_u)
-                
-                # grad_delta from N and D matrices
-                # Simplified: trace of N and D contributions
-                for j in range(n_u):
-                    grad_delta_batch[:, i] += (N_i[:, j] * D_i[:, j]).sum(dim=(-2, -1))
-        
-        return grad_u_batch, grad_delta_batch
-    
     def compute_jacobian_singular_values(
         network: SwiLinNN,
         X_sample: torch.Tensor,
@@ -1100,26 +524,26 @@ if TORCH_AVAILABLE:
         """
         
         network = network.to(device)
-        X_train = X_train.to(device)
+        X_train = X_train.to(device=device, dtype=next(network.parameters()).dtype)
         
         if X_val is not None:
-            X_val = X_val.to(device)
+            X_val = X_val.to(device=device, dtype=next(network.parameters()).dtype)
 
         # Setup a default resampling function if requested but none provided.
         # Default resampler draws uniformly between observed min/max of X_train
         if resample_every is not None and resample_every > 0 and resample_fn is None:
             try:
                 # x_min = float(X_train.min().item())
-                x_min = -5.0
+                x_min = X_train.amin(dim=0)
                 # x_max = float(X_train.max().item())
-                x_max = 5.0
+                x_max = X_train.amax(dim=0)
             except Exception:
                 x_min, x_max = -1.0, 1.0
 
             def _default_resample_fn(epoch, shape=X_train.shape, dtype=X_train.dtype, device_str=device, xmin=x_min, xmax=x_max):
                 # create tensor on correct device/dtype
                 dev = device_str
-                out = torch.empty(shape, dtype=dtype, device=dev).uniform_(xmin, xmax)
+                out = xmin + (xmax - xmin) * torch.rand(shape, dtype=dtype, device=dev)
                 return out
 
             resample_fn = _default_resample_fn
@@ -1178,6 +602,8 @@ if TORCH_AVAILABLE:
                 print(f"Early stopping enabled: monitoring '{early_stopping_monitor}' with patience={early_stopping_patience}, min_delta={early_stopping_min_delta}")
         
         # Setup TensorBoard writer if requested
+        if tensorboard_logdir is not None and SummaryWriter is None:
+            raise ImportError("Install tensorboard to request TensorBoard logging")
         writer = SummaryWriter(log_dir=tensorboard_logdir) if tensorboard_logdir is not None else None
 
         # Determine history save path
@@ -1238,41 +664,7 @@ if TORCH_AVAILABLE:
                 # Forward pass
                 output, _ = network(X_batch)
                 
-                # Apply transformation: T * softmax(output[-n_phases:]) for the deltas
-                T_tensor = torch.tensor(network.sys.time_horizon, device=output.device, dtype=output.dtype)
-
-                # Handle batch dimension properly
-                n_control_outputs = network.n_phases * n_inputs
-                controls = output[:, :n_control_outputs] # shape (batch_size, n_phases * n_inputs)
-                delta_raw = output[:, n_control_outputs:]
-                
-                # To build a diffeomorphism, we fix the value of one delta_raw to zero
-                # This keeps the positivity and sum-to-T properties validity
-                # make the first delta value identically zero while preserving gradients
-                last = delta_raw[:, -1:]  # shape (batch_size, 1)
-                delta_raw_traslated = delta_raw - last  # subtract broadcasted last column -> last becomes 0 (differentiable)
-                
-                # Apply softmax and scale deltas
-                delta_normalized = F.softmax(delta_raw_traslated, dim=-1)
-                deltas = delta_normalized * T_tensor # shape (batch_size, n_phases)
-                
-                # Clip controls using tanh-based soft clipping to preserve gradients
-                u_min = -1.0  # Define your lower bound
-                u_max = 1.0   # Define your upper bound
-                u_center = (u_max + u_min) / 2.0
-                u_range = (u_max - u_min) / 2.0
-                # Soft clipping: maps (-inf, inf) to (u_min, u_max) smoothly
-                controls = u_center + u_range * torch.tanh(controls)
-                
-                transformed_output = torch.cat([controls, deltas], dim=-1) # shape (batch_size, n_phases * (n_inputs + 1))
-                
-                # Instead of the for loop, I have to give the full batch to the cost function
-
-                # Vectorized batch loss computation
-                # reshape controls to (B, n_phases, n_inputs)
-                B_batch = current_batch_size
-                controls_reshaped = controls.view(B_batch, network.n_phases, n_inputs)
-                deltas_batch = deltas.view(B_batch, network.n_phases)
+                controls_reshaped, deltas_batch = network.decode(output)
                 x0_batch = X_batch
 
                 J_batch = evaluate_cost_functional_batch(network.sys, controls_reshaped, deltas_batch, x0_batch)
@@ -1299,11 +691,11 @@ if TORCH_AVAILABLE:
                     if grad_norm is not None:
                         writer.add_scalar('train/batch_grad_norm', grad_norm, global_step)
                 
-                epoch_loss += loss.item()
+                epoch_loss += loss.item() * current_batch_size
                 n_batches += 1
             
             # Average loss for the epoch
-            avg_train_loss = epoch_loss / n_batches
+            avg_train_loss = epoch_loss / n_samples
             history['train_loss'].append(avg_train_loss)
             history['epochs'].append(epoch)
             
@@ -1312,27 +704,7 @@ if TORCH_AVAILABLE:
                 with torch.no_grad():
                     val_output, _ = network(X_val)
                     
-                    # Transform validation output
-                    n_control_outputs = network.n_phases * n_inputs
-                    val_controls = val_output[:, :n_control_outputs]
-                    # Clip controls using tanh-based soft clipping to preserve gradients
-                    u_min = -1.0  # Define your lower bound
-                    u_max = 1.0   # Define your upper bound
-                    u_center = (u_max + u_min) / 2.0
-                    u_range = (u_max - u_min) / 2.0
-                    # Soft clipping: maps (-inf, inf) to (u_min, u_max) smoothly
-                    val_controls = u_center + u_range * torch.tanh(val_controls)
-                    val_delta_raw = val_output[:, n_control_outputs:]
-                    val_delta_raw_last = val_delta_raw[:, -1:]
-                    val_delta_raw_traslated = val_delta_raw - val_delta_raw_last
-                    val_delta_normalized = F.softmax(val_delta_raw_traslated, dim=-1)
-                    val_deltas = val_delta_normalized * T_tensor
-                    val_transformed = torch.cat([val_controls, val_deltas], dim=-1)
-                    
-                    # Vectorized validation loss
-                    Bv = X_val.shape[0]
-                    val_controls = val_controls.view(Bv, network.n_phases, n_inputs)
-                    val_deltas = val_deltas.view(Bv, network.n_phases)
+                    val_controls, val_deltas = network.decode(val_output)
                     J_val = evaluate_cost_functional_batch(network.sys, val_controls, val_deltas, X_val)
                     avg_val_loss = J_val.mean().item()
                     history['val_loss'].append(avg_val_loss)
@@ -1578,37 +950,9 @@ def example_torch():
     print("\nTraining complete!")
     
 def load_data(filename):
-    """
-    Load data from file <filename>, which has to be in the data folder.
-    The function loads both csv or mat files
-    """
-    data_folder = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data'))
-    file_path = os.path.join(data_folder, filename)
-
-    if filename.endswith('.csv'):
-        loaded_data = np.loadtxt(file_path, delimiter=',')
-    elif filename.endswith('.mat'):
-        loaded_data = scipy.io.loadmat(file_path)
-    else:
-        raise ValueError("Unsupported file format. Use .csv or .mat files.")
-    
-    # Handle data after loading
-    keys_to_keep = ['n_phases', 'controls', 'phases_duration']
-
-    data = {k: loaded_data[k] for k in keys_to_keep}
-    # Normalize and reshape controls into shape (n_inputs, n_phases)
-    controls = np.asarray(data['controls']).ravel()
-    n_phases = int(np.squeeze(np.asarray(data['n_phases'])))
-    if controls.size % n_phases != 0:
-        raise ValueError(f"Controls length ({controls.size}) is not divisible by n_phases ({n_phases}).")
-    n_inputs = controls.size // n_phases
-    controls = controls.reshape((n_inputs, n_phases))
-    data['n_inputs'] = n_inputs
-
-    # Ensure phases_duration is a 1D array
-    data['phases_duration'] = np.asarray(data['phases_duration']).ravel()
-
-    return data
+    """Compatibility alias for the shared schedule loader."""
+    from data.data_loader import load_data as loader
+    return loader(filename)
 
 
 if __name__ == "__main__":
