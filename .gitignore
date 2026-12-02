@@ -50,3 +50,15 @@ experiments/*/models/
 **/plots/
 **/results/
 experiments/example_plots/
+# Isolated reproducibility environment for the OCSLC review
+.review-venv/
+review_results/*
+
+# models
+models/*
+
+# reports
+reports/*
+
+# dump
+dump/*
