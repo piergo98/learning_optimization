@@ -30,6 +30,9 @@ except ImportError:
     warnings.warn("PyTorch not available. GPU training will not be available.")
     
 from src.switched_linear_torch import SwiLin
+from src.optimal_control import (
+    CLQRProblem, CLQRTorch, pannocchia_problem, clqr_cost, decode_schedule,
+)
 
 
 # ============================================================================
@@ -85,15 +88,21 @@ if TORCH_AVAILABLE:
         def __init__(
             self,
             layer_sizes: List[int],
-            n_phases: int = 80,
+            n_phases: int = 40,
             activation: str = 'relu',
             output_activation: str = 'linear',
-            nonnegative_weights: Optional[List[int]] = None
+            nonnegative_weights: Optional[List[int]] = None,
+            problem: Optional[CLQRProblem] = None,
         ):
             super(SwiLinNN, self).__init__()
             
-            # Build switched linear problem
-            self.n_phases = n_phases
+            # OCP solved by the network (default: Paper Sec. V-C, Pannocchia's system)
+            self.problem = problem if problem is not None else pannocchia_problem(n_phases)
+            self.n_phases = self.problem.N
+            if layer_sizes[-1] != self.problem.N * (self.problem.m + 1):
+                raise ValueError(f"Last layer must have N*(m+1) = {self.problem.N * (self.problem.m + 1)} outputs")
+            self.ocp = CLQRTorch(self.problem)
+            # Legacy SwiLin object (used by the simulator for A, B)
             self.sys = self.switched_problem(self.n_phases)
             
             self.layer_sizes = layer_sizes
@@ -118,20 +127,13 @@ if TORCH_AVAILABLE:
                 
         def switched_problem(self, n_phases: int):
             """Define switched linear problem."""
-            model = {
-                'A': [np.array([[-0.1, 0, 0], [0, -2, -6.25], [0, 4, 0]])],
-                'B': [np.array([[0.25], [2], [0]])],
-                # 'A': [np.array([[1]]), np.array([[-3]])],
-                # 'B': [np.array([[2]]), np.array([[-1]])],
-            }
+            model = {'A': list(self.problem.A), 'B': list(self.problem.B)}
 
 
             n_states = model['A'][0].shape[0]
             n_inputs = model['B'][0].shape[1]
 
-            self.time_horizon = 10.0
-            
-            xr = np.array([1, -3])
+            self.time_horizon = self.problem.T
             
             swi_lin = SwiLin(
                 n_phases, 
@@ -144,12 +146,7 @@ if TORCH_AVAILABLE:
             # Load model
             swi_lin.load_model(model)
 
-            Q = 1. * np.eye(n_states)
-            R = 0.1 * np.eye(n_inputs)
-            # Solve the Algebraic Riccati Equation
-            E = np.array(solve_continuous_are(model['A'][0], model['B'][0], Q, R))
-
-            swi_lin.load_weights(Q, R, E)
+            swi_lin.load_weights(self.problem.Q, self.problem.R, self.problem.E)
             
             # Store the cost function (now returns a callable)
             # self.cost_func = swi_lin.cost_function(R, sym_x0=True)
@@ -189,6 +186,15 @@ if TORCH_AVAILABLE:
             
             return x, acts
         
+        def decode(self, output: torch.Tensor):
+            """Raw network output -> feasible (u (B,N,m), delta (B,N)), float64. See optimal_control.decode_schedule."""
+            return decode_schedule(output, self.problem)
+
+        def policy(self, x0: torch.Tensor):
+            """x0 (B,n) -> (u, delta) feasible schedule."""
+            out, _ = self(x0.to(next(self.parameters()).dtype))
+            return self.decode(out)
+
         def get_flat_params(self):
             """Get flattened network parameters."""
             params = []
@@ -270,7 +276,7 @@ if TORCH_AVAILABLE:
         # Backward pass to compute S_0 (local, no mutation):
         # Terminal cost augmentation
         Eterm = swi.E_term.to(device=device, dtype=dtype)
-        S_prev = 0.5 * torch.block_diag(Eterm, torch.zeros(1, 1, device=device, dtype=dtype))
+        S_prev = torch.block_diag(Eterm, torch.zeros(1, 1, device=device, dtype=dtype))  # S_N = E_hat
 
         for i in range(n_ph - 1, -1, -1):
             Ei = Es[i]
@@ -292,7 +298,7 @@ if TORCH_AVAILABLE:
             # transition matrix phi (n_x+1 x n_x+1)
             phi_i = swi.transition_matrix(Ei, phi_f_i)
 
-            S_curr = 0.5 * S_int + (phi_i.T @ S_prev @ phi_i)
+            S_curr = S_int + (phi_i.T @ S_prev @ phi_i)
             S_prev = S_curr
 
         S0 = S_prev  # S at time 0
@@ -445,7 +451,7 @@ if TORCH_AVAILABLE:
         # Initialize S_prev as (B, n_x+1, n_x+1)
         E_aug = torch.zeros((n_x+1, n_x+1), device=device, dtype=dtype)
         E_aug[:n_x, :n_x] = Eterm
-        S_prev = 0.5 * E_aug.unsqueeze(0).expand(B, n_x+1, n_x+1).clone()
+        S_prev = E_aug.unsqueeze(0).expand(B, n_x+1, n_x+1).clone()  # Paper Prop. 1: S_N = E_hat
 
         for i in range(n_ph-1, -1, -1):
             Ei_b = Es[i]
@@ -475,8 +481,8 @@ if TORCH_AVAILABLE:
             phi[:, :n_x, n_x:n_x+1] = phi_f_b
             phi[:, -1, -1] = 1.0
 
-            # S_curr = 0.5*S_int + phi^T * S_prev * phi
-            S_curr = 0.5 * S_int + torch.matmul(phi.transpose(-1, -2), torch.matmul(S_prev, phi))
+            # Paper Prop. 1: S_j = T_j + Phi' S_{j+1} Phi  (T_j = S_int; a previous extra 0.5 here was a bug)
+            S_curr = S_int + torch.matmul(phi.transpose(-1, -2), torch.matmul(S_prev, phi))
             S_prev = S_curr
 
         S0_batch = S_prev
@@ -517,6 +523,16 @@ if TORCH_AVAILABLE:
         J_batch = 0.5 * quad + G0
         return J_batch
     
+    def problem_from_swilin(swi: SwiLin) -> CLQRProblem:
+        """Build a CLQRProblem from a legacy SwiLin object (no bounds: they are not used for cost/gradient)."""
+        to_np = lambda t: t.detach().cpu().double().numpy() if torch.is_tensor(t) else np.asarray(t, float)
+        K = swi.n_modes
+        return CLQRProblem(
+            A=[to_np(swi.A[k]) for k in range(K)], B=[to_np(swi.B[k]) for k in range(K)],
+            Q=to_np(swi.Q), R=to_np(swi.R), E=to_np(swi.E_term), T=swi.time_horizon, N=swi.n_phases,
+            u_lb=-np.inf, u_ub=np.inf, delta_min=0.0, delta_max=np.inf,
+        )
+
     def evaluate_gradient_batch(
         swi: SwiLin,
         u_all_batch: torch.Tensor,
@@ -524,327 +540,15 @@ if TORCH_AVAILABLE:
         x0_batch: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Vectorized evaluation of the gradient of the LQR-style cost over a batch.
+        Analytic gradient of the Paper cost w.r.t. controls and phase durations (discrete adjoint,
+        equivalent to Theorem 2 of the Paper). Replaces a previous placeholder implementation that was wrong.
 
-        Args:
-            swi: SwiLin instance (used for model matrices and helpers)
-            u_all_batch: tensor shape (B, N_PHASES, n_inputs)
-            delta_all_batch: tensor shape (B, N_PHASES)
-            x0_batch: tensor shape (B, n_states)
-        Returns:
-            grad_u_batch: tensor shape (B, N_PHASES, n_inputs)
-            grad_delta_batch: tensor shape (B, N_PHASES)
+        Returns grad_u (B, N, m) and grad_delta (B, N) in float64.
         """
-        device = u_all_batch.device if torch.is_tensor(u_all_batch) else swi.device
-        dtype = u_all_batch.dtype if torch.is_tensor(u_all_batch) else swi.dtype
+        ocp = CLQRTorch(problem_from_swilin(swi))
+        _, gu, gd = ocp.cost_and_grad(u_all_batch, delta_all_batch, x0_batch)
+        return gu, gd
 
-        B = u_all_batch.shape[0]
-        n_ph = swi.n_phases
-        n_x = swi.n_states
-        n_u = swi.n_inputs
-
-        # Ensure tensors on correct device/dtype
-        u_all_batch = u_all_batch.to(device=device, dtype=dtype)
-        delta_all_batch = delta_all_batch.to(device=device, dtype=dtype).view(B, n_ph)
-        x0_batch = x0_batch.to(device=device, dtype=dtype).view(B, n_x)
-        
-        time_steps = 256  # Number of steps for numerical integration
-        num_steps = 256   # Number of steps for inner numerical integration
-        
-        # Ensure time_steps is a tensor constant for graph compatibility
-        time_steps_t = torch.tensor(time_steps, dtype=dtype, device=device)
-        num_steps_t = torch.tensor(num_steps, dtype=dtype, device=device)
-
-        # Containers per phase (each element will be batch-shaped)
-        # Pre-allocate tensors to maintain computational graph
-        Es = []
-        phi_fs = []
-        Lis = []
-        Mis = []
-        Ris = []
-        Hi = []
-        
-        # Container for S, C, D, and N matrices
-        S = []
-        C = []
-        D = []
-        N = []
-
-        # Useful constants - extend Q to (n_x+1, n_x+1) for augmented state
-        Q_base = swi.Q.to(dtype=dtype, device=device)
-        R = swi.R.to(dtype=dtype, device=device) if n_u > 0 else None
-        Eterm = swi.E_term.to(dtype=dtype, device=device)
-        
-        # Create augmented Q matrix (n_x+1, n_x+1) with Q in top-left corner
-        Q = torch.zeros((n_x+1, n_x+1), dtype=dtype, device=device)
-        Q[:n_x, :n_x] = Q_base
-
-        # For each phase compute batched matrices
-        for i in range(n_ph):
-            A = swi.A[i].to(dtype=dtype, device=device)
-            Bmat = swi.B[i].to(dtype=dtype, device=device) if n_u > 0 else None
-
-            # Build big C matrix once (same across batch) as in _mat_exp_prop_exp
-            if not swi.auto:
-                m = n_u
-                Mdim = 3 * n_x + m
-                C_base = torch.zeros((Mdim, Mdim), dtype=dtype, device=device)
-                C_base[:n_x, :n_x] = -A.T
-                C_base[:n_x, n_x:2*n_x] = torch.eye(n_x, dtype=dtype, device=device)
-                C_base[n_x:2*n_x, n_x:2*n_x] = -A.T
-                C_base[n_x:2*n_x, 2*n_x:3*n_x] = Q_base
-                C_base[2*n_x:3*n_x, 2*n_x:3*n_x] = A
-                C_base[2*n_x:3*n_x, 3*n_x:] = Bmat
-                
-                # Create batch of C scaled by delta
-                deltas_i = delta_all_batch[:, i].view(B, 1, 1)
-                C_batch = C_base.unsqueeze(0) * deltas_i
-
-                # Batched matrix exponential
-                exp_C = torch.linalg.matrix_exp(C_batch)
-
-                # Extract pieces
-                F3 = exp_C[:, 2*n_x:3*n_x, 2*n_x:3*n_x]  # (B, n_x, n_x)
-                G2 = exp_C[:, n_x:2*n_x, 2*n_x:3*n_x]  # (B, n_x, n_x)
-                G3 = exp_C[:, 2*n_x:3*n_x, 3*n_x:]      # (B, n_x, m)
-                H2 = exp_C[:, n_x:2*n_x, 3*n_x:]       # (B, n_x, m)
-                K1 = exp_C[:, :n_x, 3*n_x:]            # (B, n_x, m)
-
-                Ei_batch = F3
-                Li_batch = torch.matmul(F3.transpose(-1, -2), G2)
-
-                # phi_f_i = phi_f_i_ @ ui for each sample
-                ui_batch = u_all_batch[:, i, :].view(B, n_u, 1) if n_u > 0 else None
-                if n_u > 0:
-                    phi_f_i_ = G3  # (B, n_x, m)
-                    # phi_f: (B, n_x, 1)
-                    phi_f_batch = torch.matmul(phi_f_i_, ui_batch)
-
-                    # Mi = F3.T @ H2 -> (B, n_x, m)
-                    Mi_batch = torch.matmul(F3.transpose(-1, -2), H2)
-
-                    # Ri: temp = B.T @ F3.T @ K1  -> (B, m, m)
-                    # compute F3.T @ K1 -> (B, n_x, m)
-                    tmp = torch.matmul(F3.transpose(-1, -2), K1)
-                    # Bmat.T (m,n_x) @ tmp (B, n_x, m) -> (B, m, m)
-                    temp = torch.matmul(Bmat.T.unsqueeze(0), tmp)
-                    Ri_batch = temp + temp.transpose(-1, -2)
-                    
-                    # Create batched H matrix for this mode: shape (B, n_u, n_x+1, n_x+1)
-                    Hi_batch = torch.zeros((B, n_u, n_x+1, n_x+1), dtype=dtype, device=device)
-                    for k in range(n_u):
-                        # phi_f_i_ has shape (B, n_x, n_u); put its k-th column into the top-right column
-                        Hi_batch[:, k, :n_x, n_x] = phi_f_i_[:, :, k]
-                    
-                    # Compute the D matrix for this phase
-                    D_i = torch.zeros((B, n_u, n_x+1, n_x+1), dtype=dtype, device=device)
-                    
-                    # Get the delta for this specific phase
-                    deltas_i = delta_all_batch[:, i]  # (B,)
-                    
-                    # eta grid for integrating over [0, delta] - batched version
-                    # Shape: (time_steps + 1, B)
-                    eta_vals = torch.linspace(0, 1, steps=time_steps + 1, device=device, dtype=dtype)
-                    eta_grid = eta_vals.unsqueeze(1) * deltas_i.unsqueeze(0)  # (time_steps+1, B)
-                    d_eta = deltas_i / time_steps
-                    
-                    for ti in range(time_steps + 1):
-                        eta = eta_grid[ti]  # (B,)
-                        # phi_a_t = expm(A, eta)  - batched version
-                        # A * eta needs broadcasting: A (n,n), eta (B,) -> (B,n,n)
-                        A_scaled = A.unsqueeze(0) * eta.view(B, 1, 1)
-                        phi_a = torch.linalg.matrix_exp(A_scaled)  # (B,n,n)
-
-                        # phi_f_t = compute_integral(A, B, 0, eta) - batched
-                        # s values for each batch element
-                        s_vals = torch.linspace(0, 1, steps=num_steps + 1, device=A.device, dtype=A.dtype)
-                        s_grid = s_vals.unsqueeze(1) * eta.unsqueeze(0)  # (num_steps+1, B)
-                        ds = eta / num_steps  # (B,)
-
-                        # exp(A*(eta - s_j)) B for each s_j - fully batched
-                        # eta (B,), s_grid (num_steps+1, B) -> eta - s (num_steps+1, B)
-                        eta_minus_s = eta.unsqueeze(0) - s_grid  # (num_steps+1, B)
-                        # Need (num_steps+1, B, n, n) matrix exponentials
-                        A_diff = A.unsqueeze(0).unsqueeze(0) * eta_minus_s.view(num_steps+1, B, 1, 1)
-                        E_all = torch.linalg.matrix_exp(A_diff)  # (num_steps+1, B, n, n)
-                        # E @ Bmat for all: (num_steps+1, B, n, n) @ (n, m) -> (num_steps+1, B, n, m)
-                        vals = torch.matmul(E_all, Bmat.unsqueeze(0).unsqueeze(0))  # (num_steps+1, B, n, m)
-
-                        # trapezoid along time dimension (dim=0)
-                        trapz_weights = torch.ones(num_steps + 1, device=device, dtype=dtype)
-                        trapz_weights[0] = 0.5
-                        trapz_weights[-1] = 0.5
-                        # Weighted sum: (num_steps+1, B, n, m) * (num_steps+1, 1, 1, 1)
-                        weighted_vals = vals * trapz_weights.view(-1, 1, 1, 1)
-                        phi_f_int = ds.view(1, B, 1, 1) * weighted_vals.sum(dim=0)  # (B, n, m)
-
-                        # phi_t = transition_matrix(phi_a_t, phi_f_t@ui) - batched
-                        # phi_f_int (B,n,m), ui (B,m,1) -> phi_fu (B,n,1)
-                        phi_fu = torch.matmul(phi_f_int, ui_batch)  # (B, n, 1)
-                        # Construct Phi (B, n_x+1, n_x+1)
-                        Phi = torch.zeros((B, n_x + 1, n_x + 1), device=device, dtype=dtype)
-                        Phi[:, :n_x, :n_x] = phi_a
-                        Phi[:, :n_x, n_x] = phi_fu.squeeze(-1)
-                        Phi[:, n_x, n_x] = 1.0
-
-                        # trapezoid weight
-                        w = 0.5 if (ti == 0 or ti == time_steps) else 1.0
-
-                        # For each control channel k, form Hij and integrand - vectorized
-                        # phi_f_int has shape (B, n_x, m)
-                        for k in range(n_u):
-                            # Hij (B, n_x+1, n_x+1) with last column from kth column of phi_f_int
-                            Hij = torch.zeros((B, n_x + 1, n_x + 1), device=device, dtype=dtype)
-                            Hij[:, :n_x, n_x] = phi_f_int[:, :, k]  # (B, n_x)
-
-                            # arg = Hij^T @ Q @ Phi + Phi^T @ Q @ Hij - batched matmul
-                            # Q is (n_x+1, n_x+1), broadcast to batch
-                            Q_ext = Q.unsqueeze(0)  # (1, n_x+1, n_x+1)
-                            term1 = torch.matmul(torch.matmul(Hij.transpose(-2, -1), Q_ext), Phi)  # (B, n_x+1, n_x+1)
-                            term2 = torch.matmul(torch.matmul(Phi.transpose(-2, -1), Q_ext), Hij)  # (B, n_x+1, n_x+1)
-                            arg = term1 + term2
-
-                            integrand = 0.5 * arg  # (B, n_x+1, n_x+1)
-                            D_i[:, k] = D_i[:, k] + w * integrand
-
-                    # Finish trapezoid integration over eta - batched
-                    D_i = d_eta.view(B, 1, 1, 1) * D_i  # (B, n_u, n_x+1, n_x+1)
-                    
-                else:
-                    phi_f_batch = torch.zeros((B, n_x, 1), device=device, dtype=dtype)
-                    Mi_batch = torch.zeros((B, n_x, 0), device=device, dtype=dtype)
-                    Ri_batch = torch.zeros((B, 0, 0), device=device, dtype=dtype)
-                    Hi_batch = torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device)
-                    D_i = torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device)
-
-                Es.append(Ei_batch)
-                phi_fs.append(phi_f_batch)
-                Lis.append(Li_batch)
-                Mis.append(Mi_batch)
-                Ris.append(Ri_batch)
-                Hi.append(Hi_batch)
-                D.append(D_i)
-            else:
-                # Autonomous case: simpler (Ei depends only on delta)
-                deltas_i = delta_all_batch[:, i].view(B, 1, 1)
-                Ei_batch = torch.linalg.matrix_exp(A.unsqueeze(0) * deltas_i)
-                Li_batch = torch.zeros((B, n_x, n_x), device=device, dtype=dtype)
-                Es.append(Ei_batch)
-                phi_fs.append(torch.zeros((B, n_x, 1), device=device, dtype=dtype))
-                Lis.append(Li_batch)
-                Mis.append(torch.zeros((B, n_x, 0), device=device, dtype=dtype))
-                Ris.append(torch.zeros((B, 0, 0), device=device, dtype=dtype))
-                Hi.append(torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device))
-                D.append(torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device))
-                
-        # Backward recursion to compute S0 per sample
-        # Initialize S_prev as (B, n_x+1, n_x+1)
-        E_aug = torch.zeros((n_x+1, n_x+1), device=device, dtype=dtype)
-        E_aug[:n_x, :n_x] = Eterm
-        S_terminal = 0.5 * E_aug.unsqueeze(0).expand(B, n_x+1, n_x+1).clone()
-        
-        # Pre-allocate S list with terminal condition at the end
-        S_list = [None] * (n_ph + 1)
-        S_list[n_ph] = S_terminal
-        S_prev = S_terminal
-
-        for i in range(n_ph-1, -1, -1):
-            Ei_b = Es[i]
-            phi_f_b = phi_fs[i]
-            Li_b = Lis[i]
-            Mi_b = Mis[i]
-            Ri_b = Ris[i]
-
-            # Build S_int batch
-            S_int = torch.zeros((B, n_x+1, n_x+1), device=device, dtype=dtype)
-            S_int[:, :n_x, :n_x] = Li_b
-
-            if n_u > 0:
-                ui_col = u_all_batch[:, i, :].view(B, n_u, 1)
-                # Mi_b: (B, n_x, n_u) -> Mi_ui: (B, n_x, 1)
-                Mi_ui = torch.matmul(Mi_b, ui_col)
-                S_int[:, :n_x, n_x:] = Mi_ui
-                S_int[:, n_x:, :n_x] = Mi_ui.transpose(-1, -2)
-                # scalar term: ui^T Ri ui -> (B,1,1)
-                tmp = torch.matmul(Ri_b, ui_col)  # (B, n_u, 1)
-                uiRiui = torch.matmul(ui_col.transpose(-1, -2), tmp)  # (B,1,1)
-                S_int[:, n_x:, n_x:] = uiRiui
-
-            # Build phi batch (B, n_x+1, n_x+1)
-            phi = torch.zeros((B, n_x+1, n_x+1), device=device, dtype=dtype)
-            phi[:, :n_x, :n_x] = Ei_b
-            phi[:, :n_x, n_x:n_x+1] = phi_f_b
-            phi[:, -1, -1] = 1.0
-
-            # S_curr = 0.5*S_int + phi^T * S_prev * phi
-            S_curr = 0.5 * S_int + torch.matmul(phi.transpose(-1, -2), torch.matmul(S_prev, phi))
-            S_list[i] = S_curr
-            S_prev = S_curr
-            
-        S0_batch = S_prev
-
-        # Compute the C and N matrices
-        C_list = []
-        N_list = []
-        
-        for i in range(n_ph):
-            A = swi.A[i].to(dtype=dtype, device=device)
-            Bmat = swi.B[i].to(dtype=dtype, device=device) if n_u > 0 else None
-            # Build batched F to preserve autograd (shape: B x (n_x+1) x (n_x+1))
-            F = torch.zeros((B, n_x+1, n_x+1), dtype=dtype, device=device)
-            # Top-left block: A (broadcasted across batch)
-            F[:, :n_x, :n_x] = A.unsqueeze(0).expand(B, n_x, n_x)
-            # Top-right column: B @ u (batched)
-            if n_u > 0:
-                ui_col = u_all_batch[:, i, :].view(B, n_u, 1)
-                F[:, :n_x, n_x:n_x+1] = torch.matmul(Bmat.unsqueeze(0), ui_col)
-            
-            # Extract the S matrix of the next phase
-            S_next = S_list[i+1]
-            H_i = Hi[i]
-            
-            # C_i: batched computation
-            Q_batch = Q.unsqueeze(0)  # (1, n_x+1, n_x+1)
-            C_i = 0.5 * Q_batch + torch.matmul(F.transpose(-2, -1), S_next) + torch.matmul(S_next, F)
-            C_list.append(C_i)
-            
-            # N matrices for each control input
-            N_i_list = []
-            for j in range(n_u):
-                Hij = H_i[:, j, :, :]  # (B, n_x+1, n_x+1)
-                # Compute N matrix
-                Nij = torch.matmul(Hij.transpose(-2, -1), S_next) + torch.matmul(S_next, Hij)
-                N_i_list.append(Nij)
-            
-            if n_u > 0:
-                N_list.append(torch.stack(N_i_list, dim=1))  # (B, n_u, n_x+1, n_x+1)
-            else:
-                N_list.append(torch.zeros((B, 0, n_x+1, n_x+1), dtype=dtype, device=device))
-        
-        # Compute gradients from C and N matrices
-        grad_u_batch = torch.zeros((B, n_ph, n_u), dtype=dtype, device=device)
-        grad_delta_batch = torch.zeros((B, n_ph), dtype=dtype, device=device)
-        
-        for i in range(n_ph):
-            C_i = C_list[i]  # (B, n_x+1, n_x+1)
-            N_i = N_list[i]  # (B, n_u, n_x+1, n_x+1)
-            D_i = D[i]  # (B, n_u, n_x+1, n_x+1)
-            
-            # Build augmented state for this phase
-            # We need to track state through phases - simplified version
-            # grad_u is derived from C matrix structure
-            if n_u > 0:
-                # Extract gradients w.r.t. controls from C matrix
-                # C has contribution from control inputs in the (n_x, n_x+1) positions
-                grad_u_batch[:, i, :] = C_i[:, :n_x, n_x].sum(dim=1, keepdim=True).expand(-1, n_u)
-                
-                # grad_delta from N and D matrices
-                # Simplified: trace of N and D contributions
-                for j in range(n_u):
-                    grad_delta_batch[:, i] += (N_i[:, j] * D_i[:, j]).sum(dim=(-2, -1))
-        
-        return grad_u_batch, grad_delta_batch
-    
     def compute_jacobian_singular_values(
         network: SwiLinNN,
         X_sample: torch.Tensor,
@@ -1019,6 +723,7 @@ if TORCH_AVAILABLE:
         early_stopping_patience: int = 20,
         early_stopping_min_delta: float = 1e-6,
         early_stopping_monitor: str = 'val_loss',
+        gradient: str = 'analytic',
     ) -> Tuple[torch.Tensor, Dict]:
         """
         Train neural network using PyTorch GPU optimizers.
@@ -1074,6 +779,9 @@ if TORCH_AVAILABLE:
         jacobian_sv_top_k : int or None
             Number of top singular values to track. If None, tracks all singular values.
             For large networks, tracking only top-k can be more efficient (default: 20).
+        gradient : str
+            'analytic' (default): exact cost with the analytic adjoint gradient w.r.t. (u, delta)
+            (src/optimal_control.py). 'autograd': same cost differentiated by autograd through expm.
         save_history : bool
             Whether to save training history to JSON.
         save_history_path : str, optional
@@ -1149,7 +857,9 @@ if TORCH_AVAILABLE:
         history = {
             'train_loss': [],
             'val_loss': [] if X_val is not None else None,
-            'epochs': []
+            'epochs': [],
+            'epoch_time': [],
+            'gradient': gradient,
         }
         
         # Add Jacobian tracking to history if enabled
@@ -1191,6 +901,7 @@ if TORCH_AVAILABLE:
 
         # Training loop
         for epoch in range(n_epochs):
+            epoch_t0 = time.time()
             epoch_loss = 0.0
             n_batches = 0
             
@@ -1217,7 +928,7 @@ if TORCH_AVAILABLE:
                                 new_X_val = torch.as_tensor(new_X_val)
                             X_val = new_X_val.to(device)
 
-                        if verbose:
+                        if verbose and resample_every > 1:
                             print(f"Resampled training data at epoch {epoch + 1}")
                     except Exception as e:
                         warnings.warn(f"Resampling failed at epoch {epoch + 1}: {e}")
@@ -1238,44 +949,10 @@ if TORCH_AVAILABLE:
                 # Forward pass
                 output, _ = network(X_batch)
                 
-                # Apply transformation: T * softmax(output[-n_phases:]) for the deltas
-                T_tensor = torch.tensor(network.sys.time_horizon, device=output.device, dtype=output.dtype)
-
-                # Handle batch dimension properly
-                n_control_outputs = network.n_phases * n_inputs
-                controls = output[:, :n_control_outputs] # shape (batch_size, n_phases * n_inputs)
-                delta_raw = output[:, n_control_outputs:]
-                
-                # To build a diffeomorphism, we fix the value of one delta_raw to zero
-                # This keeps the positivity and sum-to-T properties validity
-                # make the first delta value identically zero while preserving gradients
-                last = delta_raw[:, -1:]  # shape (batch_size, 1)
-                delta_raw_traslated = delta_raw - last  # subtract broadcasted last column -> last becomes 0 (differentiable)
-                
-                # Apply softmax and scale deltas
-                delta_normalized = F.softmax(delta_raw_traslated, dim=-1)
-                deltas = delta_normalized * T_tensor # shape (batch_size, n_phases)
-                
-                # Clip controls using tanh-based soft clipping to preserve gradients
-                u_min = -1.0  # Define your lower bound
-                u_max = 1.0   # Define your upper bound
-                u_center = (u_max + u_min) / 2.0
-                u_range = (u_max - u_min) / 2.0
-                # Soft clipping: maps (-inf, inf) to (u_min, u_max) smoothly
-                controls = u_center + u_range * torch.tanh(controls)
-                
-                transformed_output = torch.cat([controls, deltas], dim=-1) # shape (batch_size, n_phases * (n_inputs + 1))
-                
-                # Instead of the for loop, I have to give the full batch to the cost function
-
-                # Vectorized batch loss computation
-                # reshape controls to (B, n_phases, n_inputs)
-                B_batch = current_batch_size
-                controls_reshaped = controls.view(B_batch, network.n_phases, n_inputs)
-                deltas_batch = deltas.view(B_batch, network.n_phases)
-                x0_batch = X_batch
-
-                J_batch = evaluate_cost_functional_batch(network.sys, controls_reshaped, deltas_batch, x0_batch)
+                # Decode to a feasible schedule (|u|<=bounds, delta in box, sum delta = T) and
+                # evaluate the exact Paper cost; backward uses the analytic adjoint gradient by default.
+                controls_reshaped, deltas_batch = network.decode(output)
+                J_batch = clqr_cost(network.ocp, controls_reshaped, deltas_batch, X_batch, gradient=gradient)
                 loss = J_batch.mean()
                 
                 # Backward pass
@@ -1306,34 +983,17 @@ if TORCH_AVAILABLE:
             avg_train_loss = epoch_loss / n_batches
             history['train_loss'].append(avg_train_loss)
             history['epochs'].append(epoch)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            history['epoch_time'].append(time.time() - epoch_t0)
             
             # Validation loss
             if X_val is not None:
                 with torch.no_grad():
                     val_output, _ = network(X_val)
                     
-                    # Transform validation output
-                    n_control_outputs = network.n_phases * n_inputs
-                    val_controls = val_output[:, :n_control_outputs]
-                    # Clip controls using tanh-based soft clipping to preserve gradients
-                    u_min = -1.0  # Define your lower bound
-                    u_max = 1.0   # Define your upper bound
-                    u_center = (u_max + u_min) / 2.0
-                    u_range = (u_max - u_min) / 2.0
-                    # Soft clipping: maps (-inf, inf) to (u_min, u_max) smoothly
-                    val_controls = u_center + u_range * torch.tanh(val_controls)
-                    val_delta_raw = val_output[:, n_control_outputs:]
-                    val_delta_raw_last = val_delta_raw[:, -1:]
-                    val_delta_raw_traslated = val_delta_raw - val_delta_raw_last
-                    val_delta_normalized = F.softmax(val_delta_raw_traslated, dim=-1)
-                    val_deltas = val_delta_normalized * T_tensor
-                    val_transformed = torch.cat([val_controls, val_deltas], dim=-1)
-                    
-                    # Vectorized validation loss
-                    Bv = X_val.shape[0]
-                    val_controls = val_controls.view(Bv, network.n_phases, n_inputs)
-                    val_deltas = val_deltas.view(Bv, network.n_phases)
-                    J_val = evaluate_cost_functional_batch(network.sys, val_controls, val_deltas, X_val)
+                    val_controls, val_deltas = network.decode(val_output)
+                    J_val = network.ocp.cost(val_controls, val_deltas, X_val)
                     avg_val_loss = J_val.mean().item()
                     history['val_loss'].append(avg_val_loss)
             
@@ -1503,80 +1163,87 @@ if TORCH_AVAILABLE:
 # ============================================================================
 
 
-def example_torch():
+def build_network(meta: Dict) -> "SwiLinNN":
+    """Rebuild a SwiLinNN from the metadata saved next to a checkpoint (see train_pannocchia)."""
+    prob = pannocchia_problem(meta['N'])
+    return SwiLinNN(layer_sizes=meta['layer_sizes'], n_phases=meta['N'], activation=meta['activation'],
+                    problem=prob)
+
+
+def load_trained(path: str, device: str = 'cpu') -> Tuple["SwiLinNN", Dict]:
+    """Load a checkpoint saved by train_pannocchia (reads <path>.json for architecture/problem)."""
+    with open(os.path.splitext(path)[0] + '.json') as fh:
+        meta = json.load(fh)
+    net = build_network(meta)
+    net.load_state_dict(torch.load(path, map_location=device))
+    return net.to(device).eval(), meta
+
+
+def train_pannocchia(
+    N: int = 40,
+    hidden: List[int] = (128, 128),
+    activation: str = 'relu',
+    n_epochs: int = 1000,
+    samples_per_epoch: int = 32768,
+    batch_size: int = 1024,
+    n_val: int = 1024,
+    learning_rate: float = 1e-3,
+    weight_decay: float = 0.0,
+    gradient: str = 'analytic',
+    seed: int = 0,
+    tag: Optional[str] = None,
+    device: Optional[str] = None,
+    early_stopping_patience: int = 100,
+):
+    """Train a SwiLinNN on the Paper Sec. V-C problem (Pannocchia's system) with the analytic gradient.
+
+    x0 is drawn uniformly from problem.x0_box, re-sampled every epoch (fresh data, no fixed training set);
+    a fixed validation set from the same box drives the LR scheduler and early stopping.
+    Saves models/<name>.pt (state_dict) + models/<name>.json (metadata) + logs/<name>/ (TensorBoard, history).
     """
-    Example: Train neural network on NAHS example using PyTorch optimizer.
-    """
-    if not TORCH_AVAILABLE:
-        print("PyTorch not available. Skipping GPU example.")
-        return
-    
-    print("=" * 70)
-    print("Example: Neural Network Training")
-    print("=" * 70)
-    
-    # Generate synthetic data
-    torch.manual_seed(42)
-    n_samples_train = 100000
-    n_samples_val = 1000
-    n_phases = 10
-    n_control_inputs = 1
-    n_NN_inputs = 3
-    n_NN_outputs = n_phases * (n_control_inputs + 1)
-    
-    X_train = torch.empty(n_samples_train, n_NN_inputs).uniform_(-1.0, 1.0)
-    
-    
-    X_val = torch.empty(n_samples_val, n_NN_inputs).uniform_(-1.0, 1.0)
-    
-    # Create network
-    network = SwiLinNN(
-        layer_sizes=[n_NN_inputs, 50, 50, n_NN_outputs],
-        n_phases=n_phases,
-        activation='relu',
-        output_activation='linear'
+    device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+    torch.manual_seed(seed); np.random.seed(seed)
+    prob = pannocchia_problem(N)
+    layer_sizes = [prob.n, *hidden, N * (prob.m + 1)]
+    net = SwiLinNN(layer_sizes=layer_sizes, n_phases=N, activation=activation, problem=prob)
+
+    lo = torch.tensor(prob.x0_box[0], dtype=torch.float32)
+    hi = torch.tensor(prob.x0_box[1], dtype=torch.float32)
+    sample = lambda k, g=None: lo + (hi - lo) * torch.rand(k, prob.n, generator=g)
+    X_val = sample(n_val, torch.Generator().manual_seed(10_000 + seed))
+    X_train = sample(samples_per_epoch)
+
+    date = time.strftime('%Y%m%d_%H%M%S')
+    name = tag or f"pannocchia_N{N}_{'x'.join(map(str, hidden))}_{activation}_{gradient}_{date}"
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    model_path = os.path.join(root, 'models', name + '.pt')
+    logdir = os.path.join(root, 'logs', name)
+    meta = dict(problem=prob.name, N=N, T=prob.T, layer_sizes=layer_sizes, activation=activation,
+                decoder='u=tanh box; delta=sigmoid+bisection box-simplex (optimal_control.decode_schedule)',
+                delta_min=prob.delta_min, delta_max=prob.delta_max, u_lb=prob.u_lb.tolist(),
+                u_ub=prob.u_ub.tolist(), x0_box=[b.tolist() for b in prob.x0_box], gradient=gradient,
+                n_epochs=n_epochs, samples_per_epoch=samples_per_epoch, batch_size=batch_size,
+                learning_rate=learning_rate, weight_decay=weight_decay, seed=seed, created=date)
+
+    t0 = time.time()
+    _, history = train_neural_network(
+        network=net, X_train=X_train, X_val=X_val, optimizer='adam', learning_rate=learning_rate,
+        weight_decay=weight_decay, n_epochs=n_epochs, batch_size=batch_size, device=device,
+        resample_every=1, resample_fn=lambda epoch: sample(samples_per_epoch), verbose=True,
+        tensorboard_logdir=logdir, save_history=True, early_stopping=True,
+        early_stopping_patience=early_stopping_patience, early_stopping_min_delta=1e-6,
+        gradient=gradient,
     )
-    
-    # Train
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    print(f"Using device: {device}")
-    
-    # Store the path where the script is located
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    date = subprocess.check_output(['date', '+%Y%m%d_%H%M%S']).decode('utf-8').strip()
-    tensorboard_logdir = os.path.join(script_dir, "..", "logs", date)
-    model_name = f"pannocchia_50_50_torch_{date}.pt"
-    models_dir = os.path.join(script_dir, "..", "models", model_name)
-    
-    params_opt, history = train_neural_network(
-        network=network,
-        X_train=X_train,
-        # y_train=None,
-        X_val=X_val,
-        # y_val=None,
-        optimizer='adam',
-        learning_rate=0.001,
-        weight_decay=1e-4,
-        n_epochs=400,
-        resample_every=None,
-        resample_fn=None,
-        resample_val=False,
-        early_stopping=True,
-        early_stopping_patience=30,
-        early_stopping_min_delta=1e-4,
-        batch_size=n_samples_train,
-        device=device,
-        verbose=True,
-        tensorboard_logdir=tensorboard_logdir,
-        log_histograms=False,
-        track_jacobian_sv=True,
-        save_model=True,
-        save_model_path=models_dir
-        
-    )
-    
-    print("\nTraining complete!")
-    
+    meta['train_time_s'] = time.time() - t0
+    meta['best_val_loss'] = float(min(history['val_loss']))
+    meta['epochs_run'] = len(history['train_loss'])
+    net.save(model_path)
+    with open(os.path.splitext(model_path)[0] + '.json', 'w') as fh:
+        json.dump(meta, fh, indent=2)
+    print(f"Saved {model_path} (+ .json). Training time {meta['train_time_s']:.1f} s")
+    return net, history, model_path
+
+
 def load_data(filename):
     """
     Load data from file <filename>, which has to be in the data folder.
@@ -1612,12 +1279,20 @@ def load_data(filename):
 
 
 if __name__ == "__main__":
-    # print("\n" + "=" * 70 + "\n")
-    # data_file = 'optimal_params.mat'
-    # data = load_data(data_file)
-    
-    # Run PyTorch example
-    start = time.time()
-    example_torch()
-    end = time.time()
-    print(f"PyTorch example took {end - start:.2f} seconds")
+    import argparse
+    ap = argparse.ArgumentParser(description="Train the NN on the Paper Sec. V-C problem")
+    ap.add_argument('--N', type=int, default=40)
+    ap.add_argument('--hidden', type=int, nargs='+', default=[128, 128])
+    ap.add_argument('--activation', default='relu', choices=['relu', 'tanh', 'elu', 'sigmoid'])
+    ap.add_argument('--epochs', type=int, default=1000)
+    ap.add_argument('--samples-per-epoch', type=int, default=32768)
+    ap.add_argument('--batch-size', type=int, default=1024)
+    ap.add_argument('--lr', type=float, default=1e-3)
+    ap.add_argument('--gradient', default='analytic', choices=['analytic', 'autograd'])
+    ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--tag', default=None)
+    ap.add_argument('--patience', type=int, default=100)
+    a = ap.parse_args()
+    train_pannocchia(N=a.N, hidden=a.hidden, activation=a.activation, n_epochs=a.epochs,
+                     samples_per_epoch=a.samples_per_epoch, batch_size=a.batch_size, learning_rate=a.lr,
+                     gradient=a.gradient, seed=a.seed, tag=a.tag, early_stopping_patience=a.patience)

@@ -1,0 +1,321 @@
+"""
+Continuous-time constrained LQR with non-uniform time sampling (Gori et al., "Optimal Non-Uniform Time
+Sampling in Continuous-Time Constrained LQR", Sec. II-IV), written for batched PyTorch training.
+
+Problem (one initial state xi, N phases, piecewise-constant inputs, phase durations delta):
+
+    J(xi, u, delta) = 1/2 sum_i int_0^{delta_i} (x' Q x + u_i' R u_i) ds + 1/2 x_N' E x_N
+    x_{i+1} = Phi_i x_i + Gam_i u_i,   Phi_i = e^{A_i delta_i},  Gam_i = int_0^{delta_i} e^{A_i s} B_i ds
+    u_lb <= u_i <= u_ub,   delta_min <= delta_i <= delta_max,   sum_i delta_i = T
+
+Per-phase integrals come from one Van Loan block exponential, so the cost is exact (no quadrature).
+The analytic gradient is the discrete adjoint (Report, Eq. 9), equivalent to Theorem 2 of the Paper:
+
+    p_N = E x_N
+    dJ/du_i     = M_i' x_i + (K_i + delta_i R) u_i + Gam_i' p_{i+1}
+    dJ/ddelta_i = 1/2 (x_{i+1}' Q x_{i+1} + u_i' R u_i) + p_{i+1}' (A_i x_{i+1} + B_i u_i)
+    p_i         = L_i x_i + M_i u_i + Phi_i' p_{i+1}
+
+It needs no derivative of the matrix exponential, so it costs one forward and one backward sweep.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, Optional, Sequence, Tuple
+
+import numpy as np
+import scipy.linalg
+import torch
+
+
+# ============================================================================
+# Problem definition
+# ============================================================================
+
+@dataclass
+class CLQRProblem:
+    """Data of the non-uniform-sampling CLQR. Mode i uses A[i % K], B[i % K] (fixed cyclic order)."""
+    A: Sequence[np.ndarray]
+    B: Sequence[np.ndarray]
+    Q: np.ndarray
+    R: np.ndarray
+    E: np.ndarray
+    T: float
+    N: int
+    u_lb: np.ndarray
+    u_ub: np.ndarray
+    delta_min: float
+    delta_max: float
+    name: str = "clqr"
+    x0_ref: Optional[np.ndarray] = None
+    x0_box: Optional[Tuple[np.ndarray, np.ndarray]] = None   # training distribution (not a constraint)
+    state_lb: Optional[np.ndarray] = None                    # only used by the OCSLC baseline / checks
+    state_ub: Optional[np.ndarray] = None
+
+    def __post_init__(self):
+        self.A = [np.atleast_2d(np.asarray(a, dtype=float)) for a in self.A]
+        self.B = [np.atleast_2d(np.asarray(b, dtype=float)) for b in self.B]
+        self.Q = np.atleast_2d(np.asarray(self.Q, dtype=float))
+        self.R = np.atleast_2d(np.asarray(self.R, dtype=float))
+        self.E = np.atleast_2d(np.asarray(self.E, dtype=float))
+        self.u_lb = np.broadcast_to(np.asarray(self.u_lb, dtype=float), (self.m,)).copy()
+        self.u_ub = np.broadcast_to(np.asarray(self.u_ub, dtype=float), (self.m,)).copy()
+        if not (self.N * self.delta_min < self.T < self.N * self.delta_max):
+            raise ValueError(f"Infeasible/degenerate duration box: need N*dmin < T < N*dmax "
+                             f"({self.N * self.delta_min} < {self.T} < {self.N * self.delta_max})")
+
+    @property
+    def n(self) -> int:
+        return self.A[0].shape[0]
+
+    @property
+    def m(self) -> int:
+        return self.B[0].shape[1]
+
+    def mode(self, i: int) -> int:
+        return i % len(self.A)
+
+
+def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None) -> CLQRProblem:
+    """Sec. V-C of the Paper, with the bounds used by OCSLC/examples/stable_sys_benchmark.py.
+
+    delta_max defaults to T/10 (OCSLC). Note: with N <= 10 that box forces/blocks a uniform grid.
+    """
+    A = np.array([[-0.1, 0, 0], [0, -2, -6.25], [0, 4, 0]])
+    B = np.array([[0.25], [2], [0]])
+    Q = np.eye(3)
+    R = 0.1 * np.eye(1)
+    E = scipy.linalg.solve_continuous_are(A, B, Q, R)
+    T = 10.0
+    return CLQRProblem(
+        A=[A], B=[B], Q=Q, R=R, E=E, T=T, N=N,
+        u_lb=-1.0, u_ub=1.0, delta_min=1e-8, delta_max=T / 10 if delta_max is None else delta_max,
+        name="pannocchia",
+        x0_ref=np.array([1.3440, -4.5850, 5.6470]),
+        # Training distribution: axis-aligned box containing the Paper's x0 with margin (decisions.md).
+        x0_box=(np.array([-2.0, -6.0, -6.0]), np.array([2.0, 6.0, 6.0])),
+        state_lb=-100 * np.ones(3), state_ub=100 * np.ones(3),
+    )
+
+
+# ============================================================================
+# Exact NumPy reference (float64, scipy expm) — independent of the torch code
+# ============================================================================
+
+def phase_matrices_numpy(A, B, Q, delta):
+    """Van Loan: returns Phi, Gam, L, M, K for one phase of length delta."""
+    n, m = B.shape
+    p = n + m
+    Abar = np.zeros((p, p)); Abar[:n, :n] = A; Abar[:n, n:] = B
+    Qbar = np.zeros((p, p)); Qbar[:n, :n] = Q
+    C = np.zeros((2 * p, 2 * p)); C[:p, :p] = -Abar.T; C[:p, p:] = Qbar; C[p:, p:] = Abar
+    H = scipy.linalg.expm(C * delta)
+    F = H[p:, p:]                     # e^{Abar delta} = [[Phi, Gam], [0, I]]
+    W = F.T @ H[:p, p:]               # int_0^delta e^{Abar' s} Qbar e^{Abar s} ds
+    W = 0.5 * (W + W.T)
+    return F[:n, :n], F[:n, n:], W[:n, :n], W[:n, n:], W[n:, n:]
+
+
+def cost_numpy(prob: CLQRProblem, u, delta, x0) -> float:
+    """Exact Paper cost J for one schedule. u: (N, m), delta: (N,), x0: (n,)."""
+    u = np.asarray(u, float).reshape(prob.N, prob.m)
+    delta = np.asarray(delta, float).reshape(prob.N)
+    x = np.asarray(x0, float).reshape(prob.n)
+    J = 0.0
+    for i in range(prob.N):
+        k = prob.mode(i)
+        Phi, Gam, L, M, K = phase_matrices_numpy(prob.A[k], prob.B[k], prob.Q, delta[i])
+        ui = u[i]
+        J += 0.5 * x @ L @ x + x @ M @ ui + 0.5 * ui @ (K + delta[i] * prob.R) @ ui
+        x = Phi @ x + Gam @ ui
+    return float(J + 0.5 * x @ prob.E @ x)
+
+
+def rollout_numpy(prob: CLQRProblem, u, delta, x0) -> np.ndarray:
+    """States at the phase boundaries, shape (N+1, n)."""
+    u = np.asarray(u, float).reshape(prob.N, prob.m)
+    xs = [np.asarray(x0, float).reshape(prob.n)]
+    for i in range(prob.N):
+        k = prob.mode(i)
+        Phi, Gam, *_ = phase_matrices_numpy(prob.A[k], prob.B[k], prob.Q, float(delta[i]))
+        xs.append(Phi @ xs[-1] + Gam @ u[i])
+    return np.array(xs)
+
+
+# ============================================================================
+# Batched torch implementation
+# ============================================================================
+
+class CLQRTorch:
+    """Batched exact cost and analytic gradient on any device. Computations run in float64."""
+
+    def __init__(self, prob: CLQRProblem, dtype: torch.dtype = torch.float64):
+        self.prob = prob
+        self.dtype = dtype
+        self._cache: Dict[str, Dict[str, torch.Tensor]] = {}
+
+    def tensors(self, device) -> Dict[str, torch.Tensor]:
+        key = str(torch.device(device))
+        if key not in self._cache:
+            p, n, m, N = self.prob, self.prob.n, self.prob.m, self.prob.N
+            t = lambda a: torch.as_tensor(np.asarray(a), dtype=self.dtype, device=device)
+            A_seq = t(np.stack([p.A[p.mode(i)] for i in range(N)]))      # (N, n, n)
+            B_seq = t(np.stack([p.B[p.mode(i)] for i in range(N)]))      # (N, n, m)
+            q = n + m
+            C = torch.zeros(N, 2 * q, 2 * q, dtype=self.dtype, device=device)
+            C[:, :n, :n] = -A_seq.transpose(-1, -2)
+            C[:, n:q, :n] = -B_seq.transpose(-1, -2)
+            C[:, :n, q:q + n] = t(p.Q)
+            C[:, q:q + n, q:q + n] = A_seq
+            C[:, q:q + n, q + n:] = B_seq
+            self._cache[key] = dict(A=A_seq, B=B_seq, C=C, Q=t(p.Q), R=t(p.R), E=t(p.E))
+        return self._cache[key]
+
+    # ---------------------------------------------------------------- matrices
+    def phase_matrices(self, delta: torch.Tensor):
+        """delta (Bt, N) -> Phi (Bt,N,n,n), Gam (Bt,N,n,m), L, M, K (Van Loan, one expm per phase)."""
+        tt = self.tensors(delta.device)
+        n, m = self.prob.n, self.prob.m
+        q = n + m
+        H = torch.linalg.matrix_exp(delta[..., None, None] * tt['C'])     # (Bt, N, 2q, 2q)
+        F = H[..., q:, q:]
+        W = F.transpose(-1, -2) @ H[..., :q, q:]
+        W = 0.5 * (W + W.transpose(-1, -2))
+        return F[..., :n, :n], F[..., :n, n:], W[..., :n, :n], W[..., :n, n:], W[..., n:, n:]
+
+    def _prep(self, u, delta, x0):
+        Bt = x0.shape[0]
+        u = u.to(self.dtype).reshape(Bt, self.prob.N, self.prob.m)
+        delta = delta.to(self.dtype).reshape(Bt, self.prob.N)
+        x0 = x0.to(device=u.device, dtype=self.dtype).reshape(Bt, self.prob.n)
+        return u, delta, x0
+
+    # ---------------------------------------------------------------- forward
+    def _forward(self, u, delta, x0):
+        Phi, Gam, L, M, K = self.phase_matrices(delta)
+        tt = self.tensors(u.device)
+        xs = [x0]
+        for i in range(self.prob.N):
+            xs.append((Phi[:, i] @ xs[-1][..., None] + Gam[:, i] @ u[:, i, :, None])[..., 0])
+        X = torch.stack(xs, dim=1)                                        # (Bt, N+1, n)
+        x, xN = X[:, :-1], X[:, -1]
+        stage = (0.5 * torch.einsum('bia,biac,bic->bi', x, L, x)
+                 + torch.einsum('bia,biac,bic->bi', x, M, u)
+                 + 0.5 * torch.einsum('bia,biac,bic->bi', u, K, u)
+                 + 0.5 * delta * torch.einsum('bia,ac,bic->bi', u, tt['R'], u))
+        J = stage.sum(1) + 0.5 * torch.einsum('ba,ac,bc->b', xN, tt['E'], xN)
+        return J, (X, Phi, Gam, L, M, K)
+
+    def cost(self, u, delta, x0) -> torch.Tensor:
+        """J for each sample, shape (Bt,). Differentiable by autograd (through matrix_exp)."""
+        u, delta, x0 = self._prep(u, delta, x0)
+        return self._forward(u, delta, x0)[0]
+
+    def rollout(self, u, delta, x0) -> torch.Tensor:
+        u, delta, x0 = self._prep(u, delta, x0)
+        return self._forward(u, delta, x0)[1][0]
+
+    # ---------------------------------------------------------------- analytic gradient
+    @torch.no_grad()
+    def cost_and_grad(self, u, delta, x0):
+        """Returns J (Bt,), dJ/du (Bt,N,m), dJ/ddelta (Bt,N) with the discrete adjoint."""
+        u, delta, x0 = self._prep(u, delta, x0)
+        J, (X, Phi, Gam, L, M, K) = self._forward(u, delta, x0)
+        tt = self.tensors(u.device)
+        A, Bm, Q, R, E = tt['A'], tt['B'], tt['Q'], tt['R'], tt['E']
+        N = self.prob.N
+        gu = torch.empty_like(u)
+        gd = torch.empty_like(delta)
+        p = X[:, -1] @ E.T                                               # p_N = E x_N
+        for i in range(N - 1, -1, -1):
+            xi, xn, ui = X[:, i], X[:, i + 1], u[:, i]
+            gu[:, i] = (torch.einsum('bac,ba->bc', M[:, i], xi)
+                        + torch.einsum('bca,ba->bc', K[:, i], ui)
+                        + delta[:, i, None] * ui @ R.T
+                        + torch.einsum('bac,ba->bc', Gam[:, i], p))
+            xdot = xn @ A[i].T + ui @ Bm[i].T
+            gd[:, i] = (0.5 * ((xn @ Q) * xn).sum(-1) + 0.5 * ((ui @ R) * ui).sum(-1)
+                        + (p * xdot).sum(-1))
+            p = (torch.einsum('bca,ba->bc', L[:, i], xi)
+                 + torch.einsum('bca,ba->bc', M[:, i], ui)
+                 + torch.einsum('bac,ba->bc', Phi[:, i], p))
+        return J, gu, gd
+
+
+class _AnalyticCost(torch.autograd.Function):
+    """J computed exactly; backward returns the analytic (adjoint) gradient w.r.t. u and delta."""
+
+    @staticmethod
+    def forward(ctx, u, delta, x0, ocp: CLQRTorch):
+        J, gu, gd = ocp.cost_and_grad(u.detach(), delta.detach(), x0.detach())
+        ctx.save_for_backward(gu, gd)
+        ctx.u_shape, ctx.u_dtype, ctx.d_dtype = u.shape, u.dtype, delta.dtype
+        return J
+
+    @staticmethod
+    def backward(ctx, gJ):
+        gu, gd = ctx.saved_tensors
+        gJ = gJ.to(gu.dtype)
+        grad_u = (gJ[:, None, None] * gu).reshape(ctx.u_shape).to(ctx.u_dtype)
+        grad_d = (gJ[:, None] * gd).to(ctx.d_dtype)
+        return grad_u, grad_d, None, None
+
+
+def clqr_cost(ocp: CLQRTorch, u, delta, x0, gradient: str = 'analytic') -> torch.Tensor:
+    """Per-sample cost, shape (Bt,). gradient='analytic' (adjoint) or 'autograd' (through expm)."""
+    if gradient == 'analytic':
+        return _AnalyticCost.apply(u, delta, x0, ocp)
+    if gradient == 'autograd':
+        return ocp.cost(u, delta, x0)
+    raise ValueError("gradient must be 'analytic' or 'autograd'")
+
+
+# ============================================================================
+# Feasible decoder: network logits -> (u, delta) satisfying all input/duration constraints
+# ============================================================================
+
+class _BoxSimplexSigmoid(torch.autograd.Function):
+    """delta_i = lo + (hi-lo) sigmoid(b_i + nu),  nu s.t. sum delta = T  (Report, Eq. 6 and Prop. 1).
+
+    nu is found by bisection (sum is strictly increasing in nu). Backward uses the implicit Jacobian
+    D_b delta = diag(w) - w w' / (1'w),  w_i = (hi-lo) s_i (1-s_i)   (Report, Eq. 10).
+    """
+
+    @staticmethod
+    def forward(ctx, b, lo: float, hi: float, T: float, iters: int):
+        b64 = b.detach().to(torch.float64)
+        b64 = b64 - b64.mean(-1, keepdim=True)
+        nu_lo = -b64.max(-1, keepdim=True).values - 40.0
+        nu_hi = -b64.min(-1, keepdim=True).values + 40.0
+        for _ in range(iters):
+            nu = 0.5 * (nu_lo + nu_hi)
+            tot = (lo + (hi - lo) * torch.sigmoid(b64 + nu)).sum(-1, keepdim=True)
+            go_up = tot < T
+            nu_lo = torch.where(go_up, nu, nu_lo)
+            nu_hi = torch.where(go_up, nu_hi, nu)
+        s = torch.sigmoid(b64 + 0.5 * (nu_lo + nu_hi))
+        delta = lo + (hi - lo) * s
+        w = (hi - lo) * s * (1 - s)
+        ctx.save_for_backward(w)
+        ctx.b_dtype = b.dtype
+        return delta
+
+    @staticmethod
+    def backward(ctx, g):
+        (w,) = ctx.saved_tensors
+        g = g.to(w.dtype)
+        denom = w.sum(-1, keepdim=True).clamp_min(torch.finfo(w.dtype).tiny)
+        gb = w * g - w * (w * g).sum(-1, keepdim=True) / denom
+        return gb.to(ctx.b_dtype), None, None, None, None
+
+
+def decode_schedule(logits: torch.Tensor, prob: CLQRProblem, iters: int = 100):
+    """logits (Bt, N*m + N) -> u (Bt, N, m) float64 in [u_lb, u_ub], delta (Bt, N) float64 in the box/simplex."""
+    Bt, N, m = logits.shape[0], prob.N, prob.m
+    a = logits[:, :N * m].to(torch.float64).reshape(Bt, N, m)
+    b = logits[:, N * m:]
+    lb = torch.as_tensor(prob.u_lb, dtype=torch.float64, device=logits.device)
+    ub = torch.as_tensor(prob.u_ub, dtype=torch.float64, device=logits.device)
+    u = 0.5 * (ub + lb) + 0.5 * (ub - lb) * torch.tanh(a)
+    delta = _BoxSimplexSigmoid.apply(b, prob.delta_min, prob.delta_max, prob.T, iters)
+    return u, delta

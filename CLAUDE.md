@@ -1,0 +1,78 @@
+# CLAUDE.md
+
+Guidance for Claude Code when working in this repository. **Read `decisions.md` first**: it is the running log
+of what was decided, why, and what was found (bugs, mismatches between Paper / OCSLC / Report, benchmark results).
+Append to it whenever you make a non-trivial choice.
+
+## What this project is
+
+Research code (Univ. of Pisa, upstream `github.com/piergo98/learning_optimization`): train a neural network
+x0 ↦ (u, δ) to solve the **non-uniform-time-sampling continuous-time CLQR** of the Paper
+(`Optimal_Non_Uniform_Time_Sampling_in_Continuous_Time_Constrained_LQR.pdf`, Gori, …, Pannocchia, Garabini),
+using the **analytic gradient** of the exact cost, and compare it with the Paper's model-based solver
+(OCSLC + IPOPT, `github.com/piergo98/OCSLC`).
+
+- N phases, piecewise-constant input u_i, durations δ_i; mode of phase i is `A[i % K], B[i % K]`.
+- Cost (Paper Eq. 1a): `J = ½∫(xᵀQx + uᵀRu)dt + ½x(T)ᵀE x(T)`, computed exactly with Van Loan exponentials.
+- Constraints (as in OCSLC, see decisions.md): `|u| ≤ 1`, `δ_i ∈ [1e-8, T/10]`, `Σδ = T`.
+- Default problem = Paper Sec. V-C ("Pannocchia" system): `pannocchia_problem(N=40)`.
+- Training is unsupervised: loss = mean J(x0, decode(NN(x0))) over x0 sampled from `problem.x0_box`.
+- The network output is mapped to a feasible schedule by `decode_schedule`: `u = tanh` box,
+  `δ = δmin + (δmax−δmin)·sigmoid(b+ν)` with ν found by bisection so that Σδ = T (Report Eq. 6, implicit Jacobian Eq. 10).
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `src/optimal_control.py` | **Core.** `CLQRProblem`, `pannocchia_problem`, `CLQRTorch` (batched exact cost, `cost_and_grad` = analytic adjoint gradient), `clqr_cost(..., gradient='analytic'|'autograd')`, `decode_schedule`, and independent NumPy references `cost_numpy`/`rollout_numpy`. |
+| `src/training.py` | `SwiLinNN` (holds `.problem`, `.ocp`; `.decode()`, `.policy()`), `train_neural_network(..., gradient=)`, `train_pannocchia` (`python -m src.training`), `load_trained`. Legacy `evaluate_cost_functional[_batch]` (bug fixed) and `evaluate_gradient_batch` (now delegates to the adjoint). |
+| `src/ocslc_baseline.py` | `OCSLCSolver`: the Paper's solver set up as in `OCSLC/examples/stable_sys_benchmark.py`, with offline/online timing. `ms` = built once (x0 is a parameter); `ss` = rebuilt per x0. |
+| `src/validation.py` | `ModelValidator`: NN vs OCSLC at one x0, constraint check, comparison plot. |
+| `src/switched_system_simulator.py` | ODE simulation; `simulate_mpc` = closed-loop replanning with a `SwiLinNN` (uses `policy`). |
+| `src/switched_linear_torch.py` | Legacy `SwiLin` (float32, Taylor expm). Still used for `model.sys.A/B` and by old notebooks. Not used for training. |
+| `benchmarks/benchmark_nn_vs_ocslc.py` | NN vs OCSLC benchmark (cost + time). Results in `benchmarks/results/<run>/`. |
+| `benchmarks/plot_results.py` | Plots for a benchmark run → `benchmarks/results/<run>/plots/`. |
+| `benchmarks/architecture_sweep.py` | Network-size study (depth × width × activation), reuses the solver costs of `results/main`. |
+| `examples/NN_MPC.py` | Closed-loop MPC with a trained checkpoint (`--model`). |
+| `models/` | `<name>.pt` (state_dict) + `<name>.json` (architecture, problem, decoder, training settings). Load with `load_trained`. Old checkpoints (wrong cost) were deleted; they are in git history. |
+| `data/optimal_params.mat` | Stored optimum for the Paper x0 with N = 80 (exact cost 12.72481). |
+| `dump/` | Explainability notebooks written for the old softmax decoder and old checkpoints; need updating before use. |
+| `tests/` | pytest. `test_optimal_control.py` checks the cost against ODE integration and the analytic gradient against autograd + finite differences. |
+
+## Commands
+
+Run everything **from the repo root** with the venv, and always unset `PYTHONPATH` (ROS Humble is on it here).
+
+```bash
+env -u PYTHONPATH venv/bin/python -m pytest --no-cov                              # all tests (~50 s)
+env -u PYTHONPATH venv/bin/python -m src.training --hidden 128 128 --epochs 1500    # train (GPU if available)
+env -u PYTHONPATH venv/bin/python -m src.validation --model models/<name>.pt        # NN vs OCSLC at Paper x0
+env -u PYTHONPATH venv/bin/python -m benchmarks.benchmark_nn_vs_ocslc --models models/<name>.pt --n-test 50
+env -u PYTHONPATH MPLBACKEND=Agg venv/bin/python -m examples.NN_MPC --model models/<name>.pt
+env -u PYTHONPATH MPLBACKEND=Agg venv/bin/python -m benchmarks.plot_results benchmarks/results/main
+venv/bin/tensorboard --logdir logs
+```
+
+## Gotchas
+
+- **One cost, one decoder.** Training, validation, simulator and benchmark all go through
+  `optimal_control.CLQRTorch` / `cost_numpy` and `SwiLinNN.decode`. Don't re-implement either inline (the old
+  code had 6 decoder copies that disagreed, and a training cost with an extra factor ½ on the state terms).
+- **Any change to cost/gradient must keep `tests/test_optimal_control.py` green** (ODE integral, autograd, FD).
+- With the T/10 duration cap, N ≤ 10 makes the problem uniform or infeasible; `CLQRProblem` raises.
+- Cost/gradient run in float64 (the Van Loan block has e^{−Aᵀδ}); the network itself is float32.
+- **OCSLC** is pinned to `249a7eb` (the Paper's code). Its MS cost adds `−1e-7 Σ log δ`; its expm is a Taylor
+  series. Always re-score solutions with `cost_numpy`. OCSLC's MS-Exp often stalls in IPOPT (dual infeasibility)
+  and runs to `max_iter`; SS-Exp converges. See decisions.md.
+- Importing `ocslc` prints an ASCII-art banner (`ocslc_baseline` suppresses it).
+- `SwiLinNN.forward` returns `(output, activations)`; use `net.policy(x0)` to get a feasible schedule.
+- Headless: `MPLBACKEND=Agg`. Figures go to `images/` (git-ignored).
+- Removed on 2026-12-02 (recoverable from git history): `experiments/`, old docs describing the deleted
+  `optimizers/` package, broken examples, the wrong analytic-gradient notebook, old checkpoints.
+- `.gitignore` excludes `logs/`, `images/`, figures, `*.mat`. `models/*.pt` **are** tracked.
+
+## Conventions
+
+- black, line length 100.
+- Batch-first tensors: `u (B, N, m)`, `delta (B, N)`, `x0 (B, n)`.
+- The upstream repo is shared with the author. `git pull --ff-only` before working; don't commit `venv/`.

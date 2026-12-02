@@ -31,6 +31,9 @@ dependencies = [
     "matplotlib>=3.3.0",
     "casadi>=3.5.0",
     "tqdm>=4.0.0",
+    "scipy>=1.6.0",
+    # Reference CasADi solver; pinned to the commit that matches the Paper (HEAD 2026-05-07)
+    "ocslc @ git+https://github.com/piergo98/OCSLC.git@249a7eb",
 ]
 
 [project.optional-dependencies]
@@ -46,6 +49,7 @@ dev = [
     "black>=22.0",
     "flake8>=4.0",
     "mypy>=0.950",
+    "tensorboard",
 ]
 all = [
     "torch>=1.10.0",

@@ -1,188 +1,125 @@
 """
-Tests for neural network training module.
+Tests for the neural network training module (src/training.py).
 """
 import numpy as np
 import pytest
+import torch
 
-
-def test_neural_network_numpy_creation():
-    """Test NeuralNetworkNumPy initialization."""
-    from src.training import NeuralNetworkNumPy
-    
-    network = NeuralNetworkNumPy(
-        layer_sizes=[10, 5, 3],
-        activation='relu',
-        output_activation='softmax'
-    )
-    
-    assert network.n_layers == 2
-    assert len(network.params) > 0
-    assert network.layer_sizes == [10, 5, 3]
-
-
-def test_neural_network_forward_pass():
-    """Test forward pass through network."""
-    from src.training import NeuralNetworkNumPy
-    
-    network = NeuralNetworkNumPy(
-        layer_sizes=[4, 5, 3],
-        activation='relu',
-        output_activation='softmax'
-    )
-    
-    X = np.random.randn(10, 4)
-    output = network.forward(X, network.params)
-    
-    assert output.shape == (10, 3)
-    # Softmax outputs should sum to 1
-    assert np.allclose(output.sum(axis=1), 1.0)
-
-
-def test_neural_network_gradient_computation():
-    """Test gradient computation."""
-    from src.training import NeuralNetworkNumPy
-    
-    network = NeuralNetworkNumPy(
-        layer_sizes=[4, 5, 3],
-        activation='relu',
-        output_activation='softmax'
-    )
-    
-    X = np.random.randn(10, 4)
-    y = np.random.randint(0, 3, 10)
-    
-    loss, gradient = network.compute_loss_and_gradient(network.params, X, y)
-    
-    assert isinstance(loss, float)
-    assert gradient.shape == network.params.shape
-    assert np.all(np.isfinite(gradient))
-
-
-def test_train_neural_network_numpy_simple():
-    """Test neural network training on simple problem."""
-    from src.training import NeuralNetworkNumPy, train_neural_network_numpy
-    
-    # Simple linearly separable problem
-    np.random.seed(42)
-    X = np.random.randn(100, 2)
-    y = (X[:, 0] + X[:, 1] > 0).astype(int)
-    
-    network = NeuralNetworkNumPy(
-        layer_sizes=[2, 8, 2],
-        activation='relu',
-        output_activation='softmax'
-    )
-    
-    params_opt, history = train_neural_network_numpy(
-        network=network,
-        X_train=X,
-        y_train=y,
-        optimizer='adam',
-        learning_rate=0.01,
-        n_epochs=10,
-        batch_size=32,
-        verbose=False
-    )
-    
-    # Check that training happened
-    assert len(history['loss']) > 0
-    # Loss should generally decrease
-    assert history['loss'][-1] <= history['loss'][0] * 1.5  # Allow some variance
-
-
-def test_compute_accuracy():
-    """Test accuracy computation."""
-    from src.training import compute_accuracy
-    
-    # Perfect predictions
-    predictions = np.array([[0.1, 0.9], [0.8, 0.2], [0.3, 0.7]])
-    targets = np.array([1, 0, 1])
-    
-    acc = compute_accuracy(predictions, targets)
-    assert acc == 1.0
-    
-    # Mixed predictions
-    predictions = np.array([[0.1, 0.9], [0.8, 0.2], [0.8, 0.2]])
-    targets = np.array([1, 0, 1])
-    
-    acc = compute_accuracy(predictions, targets)
-    assert abs(acc - 2/3) < 0.01
-
-
-@pytest.mark.skipif(
-    not __import__('optimizers.neural_network', fromlist=['TORCH_AVAILABLE']).TORCH_AVAILABLE,
-    reason="PyTorch not installed"
+from src.training import (
+    SwiLinNN,
+    train_neural_network,
+    evaluate_cost_functional,
+    evaluate_cost_functional_batch,
+    evaluate_gradient_batch,
 )
-def test_neural_network_pytorch_creation():
-    """Test NeuralNetworkPyTorch initialization."""
-    from src.training import NeuralNetworkPyTorch
-    
-    network = NeuralNetworkPyTorch(
-        layer_sizes=[10, 5, 3],
-        activation='relu',
-        output_activation='softmax'
+from src.optimal_control import cost_numpy
+
+N_PHASES = 20
+N_INPUTS = 1
+N_STATES = 3
+N_OUT = N_PHASES * (N_INPUTS + 1)
+DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+
+@pytest.fixture(scope="module")
+def network():
+    torch.manual_seed(0)
+    net = SwiLinNN(layer_sizes=[N_STATES, 16, 16, N_OUT], n_phases=N_PHASES)
+    return net.to(DEVICE)
+
+
+def random_schedule(net, B, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    out = torch.randn(B, N_OUT, generator=g, dtype=torch.float64)
+    return net.decode(out.to(DEVICE))
+
+
+def test_forward_returns_output_and_activations(network):
+    x = torch.randn(5, N_STATES, device=DEVICE)
+    out, acts = network(x)
+    assert out.shape == (5, N_OUT)
+    assert isinstance(acts, list) and len(acts) > 0
+
+
+def test_problem_is_paper_sec_VC(network):
+    p = network.problem
+    assert p.N == N_PHASES and p.n == 3 and p.m == 1
+    assert p.T == pytest.approx(10.0)
+    assert np.allclose(p.R, 0.1) and np.allclose(p.Q, np.eye(3))
+    assert (p.u_lb, p.u_ub, p.delta_min, p.delta_max) == (-1.0, 1.0, 1e-8, 1.0)
+    assert network.sys.time_horizon == pytest.approx(10.0)
+
+
+def test_policy_is_feasible(network):
+    u, d = network.policy(torch.randn(32, N_STATES, device=DEVICE) * 5)
+    assert u.shape == (32, N_PHASES, 1) and d.shape == (32, N_PHASES)
+    assert (u.abs() <= 1).all()
+    assert (d >= 1e-8).all() and (d <= 1.0).all()
+    assert torch.allclose(d.sum(-1), torch.full_like(d[:, 0], 10.0), atol=1e-9)
+
+
+def test_wrong_output_size_rejected():
+    with pytest.raises(ValueError):
+        SwiLinNN(layer_sizes=[N_STATES, 8, 7], n_phases=N_PHASES)
+
+
+def test_nonnegative_weights():
+    net = SwiLinNN(layer_sizes=[N_STATES, 8, N_OUT], n_phases=N_PHASES, nonnegative_weights=[0])
+    assert torch.all(net.layers[0].weight >= 0)
+    with pytest.raises(ValueError):
+        SwiLinNN(layer_sizes=[N_STATES, 8, N_OUT], n_phases=N_PHASES, nonnegative_weights=[5])
+
+
+def test_all_cost_implementations_agree_with_paper_cost(network):
+    """Regression test for the old factor-1/2 bug: legacy functions, SwiLin and CLQRTorch must agree."""
+    u, d = random_schedule(network, 3, seed=1)
+    x0 = torch.tensor(np.random.default_rng(0).uniform(-5, 5, (3, N_STATES)), device=DEVICE)
+    J_ref = np.array([cost_numpy(network.problem, u[b].cpu().numpy(), d[b].cpu().numpy(), x0[b].cpu().numpy())
+                      for b in range(3)])
+    J_new = network.ocp.cost(u, d, x0).cpu().numpy()
+    swi = network.sys
+    J_batch = evaluate_cost_functional_batch(swi, u.float(), d.float(), x0.float()).cpu().numpy()
+    J_single = np.array([evaluate_cost_functional(swi, u[b].float(), d[b].float(), x0[b].float()).item()
+                         for b in range(3)])
+    J_swilin = np.array([swi.cost_function(u[b].float(), d[b].float(), x0[b].float()).item() for b in range(3)])
+    assert np.allclose(J_new, J_ref, rtol=1e-10)
+    for J in (J_batch, J_single, J_swilin):      # float32 legacy code
+        assert np.allclose(J, J_ref, rtol=2e-3)
+
+
+def test_legacy_gradient_function_is_analytic_adjoint(network):
+    u, d = random_schedule(network, 2, seed=2)
+    x0 = torch.randn(2, N_STATES, device=DEVICE, dtype=torch.float64)
+    gu, gd = evaluate_gradient_batch(network.sys, u, d, x0)
+    ua, da = u.clone().requires_grad_(), d.clone().requires_grad_()
+    network.ocp.cost(ua, da, x0).sum().backward()
+    assert torch.allclose(gu.to(DEVICE), ua.grad, rtol=1e-4, atol=1e-6)   # legacy SwiLin matrices are float32
+    assert torch.allclose(gd.to(DEVICE), da.grad, rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize("gradient", ["analytic", "autograd"])
+def test_short_training_reduces_loss(gradient):
+    torch.manual_seed(0)
+    net = SwiLinNN(layer_sizes=[N_STATES, 16, 16, N_OUT], n_phases=N_PHASES)
+    X_train = torch.empty(256, N_STATES).uniform_(-1.0, 1.0)
+    _, history = train_neural_network(
+        network=net, X_train=X_train, optimizer='adam', learning_rate=1e-2,
+        n_epochs=15, batch_size=256, device=DEVICE, verbose=False, gradient=gradient,
     )
-    
-    assert len(list(network.parameters())) > 0
-    assert network.layer_sizes == [10, 5, 3]
+    losses = history['train_loss']
+    assert len(losses) == 15 and np.all(np.isfinite(losses))
+    assert losses[-1] < losses[0]
 
 
-@pytest.mark.skipif(
-    not __import__('optimizers.neural_network', fromlist=['TORCH_AVAILABLE']).TORCH_AVAILABLE,
-    reason="PyTorch not installed"
-)
-def test_neural_network_pytorch_forward():
-    """Test PyTorch network forward pass."""
-    from src.training import NeuralNetworkPyTorch
-    import torch
-    
-    network = NeuralNetworkPyTorch(
-        layer_sizes=[4, 5, 3],
-        activation='relu',
-        output_activation='softmax'
-    )
-    
-    X = torch.randn(10, 4)
-    output = network(X)
-    
-    assert output.shape == (10, 3)
-    assert torch.allclose(output.sum(dim=1), torch.ones(10), atol=1e-5)
-
-
-@pytest.mark.skipif(
-    not __import__('optimizers.neural_network', fromlist=['TORCH_AVAILABLE']).TORCH_AVAILABLE,
-    reason="PyTorch not installed"
-)
-def test_train_neural_network_torch_simple():
-    """Test PyTorch neural network training on simple problem."""
-    from src.training import NeuralNetworkPyTorch, train_neural_network_torch
-    import torch
-    
-    torch.manual_seed(42)
-    X = torch.randn(100, 2)
-    y = (X[:, 0] + X[:, 1] > 0).long()
-    
-    network = NeuralNetworkPyTorch(
-        layer_sizes=[2, 8, 2],
-        activation='relu',
-        output_activation='softmax'
-    )
-    
-    params_opt, history = train_neural_network_torch(
-        network=network,
-        X_train=X,
-        y_train=y,
-        optimizer='adam',
-        learning_rate=0.01,
-        n_epochs=10,
-        batch_size=32,
-        device='cpu',
-        verbose=False
-    )
-    
-    # Check that training happened
-    assert len(history['loss']) > 0
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+def test_analytic_and_autograd_training_steps_match():
+    """One optimizer step with each gradient mode from identical weights gives identical weights."""
+    X = torch.empty(64, N_STATES).uniform_(-2.0, 2.0)
+    params = {}
+    for mode in ("analytic", "autograd"):
+        torch.manual_seed(3)
+        net = SwiLinNN(layer_sizes=[N_STATES, 16, N_OUT], n_phases=N_PHASES)
+        train_neural_network(network=net, X_train=X.clone(), optimizer='sgd', learning_rate=1e-3,
+                             weight_decay=0.0, n_epochs=1, batch_size=64, device=DEVICE,
+                             verbose=False, gradient=mode)
+        params[mode] = net.get_flat_params().cpu()
+    assert torch.allclose(params['analytic'], params['autograd'], rtol=1e-5, atol=1e-7)

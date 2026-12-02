@@ -1,6 +1,5 @@
 include README.md
 include LICENSE
-include INSTALL.md
 include pyproject.toml
-recursive-include optimizers *.py *.md *.txt
+recursive-include src *.py *.txt
 global-exclude __pycache__ *.py[cod] *~ .DS_Store

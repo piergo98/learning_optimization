@@ -654,8 +654,9 @@ class SwitchedSystemSimulator:
             deltas = np.asarray(deltas, dtype=self.dtype).flatten()
             u = np.asarray(u, dtype=self.dtype)
             
-            print(f"  Controller output: deltas={deltas}, max delta={np.max(deltas)} at index {np.argmax(deltas)}")
-            input()
+            # Debug: uncomment to inspect the controller output step by step
+            # print(f"  Controller output: deltas={deltas}, max delta={np.max(deltas)} at index {np.argmax(deltas)}")
+            # input()
             
             # If controller returned a flat control vector, try to reshape into (n_steps, n_inputs)
             if u.ndim == 1:
@@ -793,40 +794,13 @@ class SwitchedSystemSimulator:
         delta_opt : np.ndarray
             Optimal phase durations (n_phases,).
         """
-        # Prepare input tensor
-        T  = self.controller.sys.time_horizon
-        n_phases = self.controller.n_phases
-        
-        # start_deploy = time.time()
-        # Forward pass through the network
+        # Same feasible decoder as in training (SwiLinNN.policy -> optimal_control.decode_schedule)
         with torch.no_grad():
-            # Convert state to tensor
-            x_tensor = torch.tensor(x, dtype=self.controller.sys.dtype, device=self.controller.sys.device)  # shape (1, n_states)
-            output = self.controller(x_tensor).flatten()
-            output = output.cpu().numpy() # shape (n_phases * n_inputs + n_phases,)
-        
-        # Extract phase and control inputs
-        n_control_outputs = n_phases * self.n_inputs
-        pred_u = output[:n_control_outputs] # shape (n_phases * n_inputs,)
-        pred_delta_raw = output[n_control_outputs:]
-        last = pred_delta_raw[-1]
-        pred_delta_raw_traslated = pred_delta_raw - last  # shape (n_phases,)
-        
-        # Apply softmax and scale deltas
-        delta_normalized = softmax(pred_delta_raw_traslated, axis=-1)
-        deltas = delta_normalized * T # shape (n_phases,)
-        
-        # Clip controls using tanh-based soft clipping to preserve gradients
-        u_min = -1.0  # Define your lower bound
-        u_max = 1.0   # Define your upper bound
-        u_center = (u_max + u_min) / 2.0
-        u_range = (u_max - u_min) / 2.0
-        # Soft clipping: maps (-inf, inf) to (u_min, u_max) smoothly
-        u = u_center + u_range * np.tanh(pred_u)
-        
-        # end_deploy = time.time()
-        # print(f"Policy computation time: {end_deploy - start_deploy} seconds")
-        
+            dev = next(self.controller.parameters()).device
+            x_tensor = torch.as_tensor(np.asarray(x).reshape(1, -1), dtype=torch.float32, device=dev)
+            u, deltas = self.controller.policy(x_tensor)
+        u = u[0].cpu().numpy().reshape(-1)          # (n_phases * n_inputs,)
+        deltas = deltas[0].cpu().numpy()            # (n_phases,)
         return u, deltas
     
     def plot_trajectory(
@@ -982,60 +956,3 @@ class SwitchedSystemSimulator:
             plt.show()
         
         return fig
-
-
-if __name__ == "__main__":
-    # Example: Simple 2-mode switched system
-    print("=" * 70)
-    print("Switched System Simulator - Example")
-    print("=" * 70)
-    
-    # Define two modes with different dynamics
-    A1 = np.array([[-0.5, 1.0], [-1.0, -0.5]])
-    A2 = np.array([[-1.0, -0.5], [0.5, -1.0]])
-    B1 = np.array([[1.0], [0.0]])
-    B2 = np.array([[0.0], [1.0]])
-    
-    A = [A1, A2]
-    B = [B1, B2]
-    
-    # Define switching condition: switch when ||x|| < 1.0
-    def switching_condition(x, t, mode):
-        norm = np.linalg.norm(x)
-        # Switch from mode 0 when norm drops below 1.5
-        if mode == 0:
-            return norm < 1.5
-        # Switch from mode 1 when norm drops below 0.8
-        elif mode == 1:
-            return norm < 0.8
-        return False
-    
-    # Create simulator
-    sim = SwitchedSystemSimulator(
-        A=A,
-        B=B,
-        switching_conditions=[switching_condition, switching_condition],
-        mode_names=['Oscillatory', 'Damped']
-    )
-    
-    # Define control input (simple constant)
-    def control(t):
-        return np.array([0.1 * np.sin(t)])
-    
-    # Run simulation
-    x0 = np.array([3.0, 0.5])
-    result = sim.simulate(
-        x0=x0,
-        t_span=(0.0, 20.0),
-        control=control,
-        dt=0.05
-    )
-    
-    print(f"\nSimulation completed: {result['message']}")
-    print(f"Number of switches: {result['n_switches']}")
-    print(f"Switch times: {[f'{t:.2f}' for t in result['switch_times']]}")
-    print(f"Mode sequence: {result['switch_modes']}")
-    
-    # Plot results
-    sim.plot_trajectory(result)
-    sim.plot_phase_portrait(result)

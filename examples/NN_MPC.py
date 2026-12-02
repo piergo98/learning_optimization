@@ -1,88 +1,48 @@
 """
-This is an example of using a trained neural network to perform Model Predictive Control (MPC)
-over a switched linear system.
-"""
+Closed-loop receding-horizon control of the Paper Sec. V-C system with a trained network.
 
-import numpy as np
-import os, subprocess, sys
-import scipy.io
-from scipy.linalg import solve_continuous_are
-from typing import Optional, Callable, Tuple, Dict, List, Union
-import warnings
-import json
-import matplotlib.pyplot as plt
+At every update (dt) the network maps the measured state to a full (u, delta) schedule over T = 10 s; the
+simulator applies the schedule for dt and replans. Usage:
+
+    env -u PYTHONPATH MPLBACKEND=Agg venv/bin/python -m examples.NN_MPC --model models/<name>.pt
+"""
+import argparse
+import os
 import time
 
-try:
-    import torch
-    import torch.nn as nn
-    import torch.nn.functional as F
-    TORCH_AVAILABLE = True
-except ImportError:
-    TORCH_AVAILABLE = False
-    warnings.warn("PyTorch not available. GPU training will not be available.")
-    
-from src.switched_linear_torch import SwiLin
-from src.training import SwiLinNN
+import numpy as np
+import torch
+
+from src.training import load_trained
 from src.switched_system_simulator import SwitchedSystemSimulator
 
 
-
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--model', required=True, help='checkpoint saved by src.training (with .json metadata)')
+    ap.add_argument('--x0', type=float, nargs='+', default=[2.0, -1.0, 5.0])
+    ap.add_argument('--dt', type=float, default=0.1)
+    ap.add_argument('--nsim', type=int, default=100)
+    a = ap.parse_args()
+
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    model, meta = load_trained(a.model, device)
+
+    sim = SwitchedSystemSimulator(A=model.sys.A, B=model.sys.B, dtype=np.float32)
+    x0 = np.array(a.x0).reshape(-1, 1)
     start = time.time()
-    
-    n_phases = 80
-    n_control_inputs = 1
-    
-    dtype = np.float32
-    
-    # Set device
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    
-    # Define neural network architecture
-    n_NN_inputs = 3  # Example input size
-    n_NN_outputs = n_phases * (n_control_inputs + 1)
-    model = SwiLinNN(
-        layer_sizes=[n_NN_inputs, 50, 50, n_NN_outputs],
-        n_phases=n_phases,
-    )
-    model.to(device)
-    
-    # Load pre-trained model weights
-    checkpoint_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'models', 'pannocchia_50_50_torch_20251215_173620.pt'))
-    model.load_state_dict(torch.load(checkpoint_path, map_location=device))
-    # Set model to evaluation mode
-    model.eval() 
-    
-    # Create simulation environment
-    sim = SwitchedSystemSimulator(
-        A=model.sys.A,
-        B=model.sys.B,
-        dtype=dtype,
-    )
-    
-    # Initial state
-    x0 = np.array([[2.0], [-1.0], [5.0]])
-    dt = 0.1
-    Nsim = 100  # Number of simulation steps
-    
-    # Simulate closed-loop system
-    result = sim.simulate_mpc(x0, model, dt, Nsim)
-    
-    # Report results
+    result = sim.simulate_mpc(x0, model, a.dt, a.nsim)
     print(f"Simulation completed with status: {result['message']}")
     print(f"Final state: {result['x'][:, -1]}")
-    
-    end = time.time()
-    print(f"Total execution time: {end - start} seconds")
-    
-    # Plot results
+    print(f"Total execution time: {time.time() - start:.3f} s")
+
+    name = os.path.splitext(os.path.basename(a.model))[0]
     path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'images'))
-    
-    sim.plot_trajectory(result, save_path=os.path.join(path, 'nn_mpc_trajectory_pannocchia.png'), show=True)
-    sim.plot_phase_portrait(result, save_path=os.path.join(path, 'nn_mpc_phase_pannocchia.png'), show=True)
+    os.makedirs(path, exist_ok=True)
+    sim.plot_trajectory(result, save_path=os.path.join(path, f'nn_mpc_trajectory_{name}.png'), show=False)
+    sim.plot_phase_portrait(result, save_path=os.path.join(path, f'nn_mpc_phase_{name}.png'), show=False)
     print("Plots saved!")
-    
-    
+
+
 if __name__ == "__main__":
     main()

@@ -1,62 +1,62 @@
 # learning_optimization
 
-This repository contains algorithms and optimizer implementations for learning-based optimization of control inputs and mode durations in switched optimal control problems (switched OCP).
+A neural network that solves, online, the continuous-time constrained LQR with **non-uniform time sampling** of
+Gori, De Benedittis, Pierallini, Angelini, Pannocchia, Garabini, *Optimal Non-Uniform Time Sampling in
+Continuous-Time Constrained LQR*. Given the initial state x0, the network returns the whole schedule: the
+piecewise-constant inputs u_i and the interval durations δ_i (with |u| ≤ 1, δ_i ∈ [1e-8, T/10], Σδ_i = T).
+
+The network is trained without labels: the loss is the exact cost of the decoded schedule, and its gradient
+with respect to (u, δ) is computed **analytically** (discrete adjoint, equivalent to Theorem 2 of the paper),
+about 3× faster than automatic differentiation. The model-based reference is the paper's solver
+[OCSLC](https://github.com/piergo98/OCSLC) (CasADi + IPOPT).
+
+See `decisions.md` for every design decision, the bugs that were fixed, and the benchmark protocol.
 
 ## Installation
 
 ```bash
-pip install -e .
+python -m venv venv && source venv/bin/activate
+pip install -e .[dev,all]          # installs torch, casadi, OCSLC (pinned to the paper's commit), pytest
 ```
 
-For optional GPU support (PyTorch), install with the `gpu` extras:
+On machines where ROS is on `PYTHONPATH`, prefix every command with `env -u PYTHONPATH`.
+
+## Usage
 
 ```bash
-pip install -e .[gpu]
+python -m pytest --no-cov                                         # tests (cost vs ODE integral, gradients)
+python -m src.training --hidden 256 256 256 --activation tanh     # train on the paper's problem
+python -m src.validation --model models/<name>.pt                 # network vs solver at the paper's x0
+python -m benchmarks.benchmark_nn_vs_ocslc --models models/<name>.pt --n-test 50
+python -m benchmarks.plot_results benchmarks/results/<run>
+python -m examples.NN_MPC --model models/<name>.pt                # closed-loop receding horizon
 ```
-
-With All Dependencies
-
-```bash
-pip install -e .[all]
-```
-
-See [INSTALL.md](INSTALL.md) for detailed installation instructions.
-
-## Quick Start
-
-### Neural Network Training (PyTorch)
 
 ```python
-from src.training import SwiLinNN, train_neural_network
 import torch
+from src.training import load_trained
 
-network = SwiLinNN(layer_sizes=[3, 128, 256, 100], n_phases=50)
-
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
-params_opt, history = train_neural_network(
-    network=network,
-    X_train=torch.randn(100, 3),
-    optimizer='adam',
-    learning_rate=1e-3,
-    n_epochs=50,
-    device=device
-)
+net, meta = load_trained('models/pannocchia_N40_tanh_256x256x256.pt')
+u, delta = net.policy(torch.tensor([[1.344, -4.585, 5.647]]))   # feasible schedule, float64
+cost = net.ocp.cost(u, delta, torch.tensor([[1.344, -4.585, 5.647]]))
 ```
 
-## Package Layout
+## Layout
 
-- `src/` — core Python package containing the optimization code and examples.
-  - `src/training.py` — PyTorch neural network utilities and training helpers (`SwiLinNN`, `train_neural_network`).
-  - `src/switched_linear_torch.py` — PyTorch-native switched linear utilities (`SwiLin`) that compute cost and support autograd.
-- `examples/` — runnable examples demonstrating usage.
-- [NEURAL_NETWORK_EXAMPLES.md](NEURAL_NETWORK_EXAMPLES.md) — detailed neural-network-specific examples and instructions.
+| Path | Content |
+|---|---|
+| `src/optimal_control.py` | Problem definition, exact cost, analytic gradient, feasible decoder |
+| `src/training.py` | `SwiLinNN`, training loop, `train_pannocchia`, `load_trained` |
+| `src/ocslc_baseline.py` | The paper's solver (OCSLC + IPOPT) with timing |
+| `src/validation.py` | Network vs solver at one initial state |
+| `src/switched_system_simulator.py` | Simulation and closed-loop receding-horizon control |
+| `benchmarks/` | Benchmark, plots, network-size study; results in `benchmarks/results/` |
+| `models/` | Trained networks: `<name>.pt` + `<name>.json` (architecture and problem) |
+| `dump/` | Exploratory notebooks (explainability); written for the old decoder, need updating |
 
-## Switched Linear Module
+## Current results (paper problem, 51 initial states)
 
-The switched-linear MPC utilities are implemented natively in PyTorch in `src/switched_linear_torch.py`.
-
-- `SwiLin.precompute_matrices(x0, Q, R, E)`: precompute numeric matrices required by the cost.
-- `SwiLin.cost_function(R, sym_x0=True)`: returns a callable cost function accepting `(u_1, ..., u_N, delta_1, ..., delta_N, x0)` and returns a PyTorch scalar (compatible with autograd).
-
-This removes the previous dependency on CasADi code-generation wrappers — the code is now PyTorch-native and supports automatic differentiation directly.
-
+The 3×256 tanh network is on average **0.072 % above** the best solution found by the solver (median 0.040 %,
+worst 0.60 %), always feasible, and takes **1.4 ms** per state on one CPU thread (0.08 ms per state in a GPU
+batch), against **3.3 s** for the paper's solver (0.34 s for the solve alone). Details and plots:
+`benchmarks/results/main/` and `decisions.md`.
