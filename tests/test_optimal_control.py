@@ -129,3 +129,20 @@ def test_decoder_feasibility_and_jacobian():
     fd = torch.stack([((full(b + h * e[None]) - full(b - h * e[None]))[0] @ v) / (2 * h)
                       for e in torch.eye(prob.N, dtype=torch.float64)])
     assert torch.allclose(bb.grad[0], fd, rtol=1e-5, atol=1e-8)
+
+
+def test_upstream_compat_functions_agree():
+    """evaluate_cost / bounded_durations (API of upstream 2201a64) agree with the main implementation."""
+    from src.training import SwiLinNN
+    from src.optimal_control import evaluate_cost, bounded_durations
+    net = SwiLinNN(layer_sizes=[3, 8, 80], n_phases=40)
+    swi, prob = net.sys, net.problem
+    logits = torch.randn(4, 80, dtype=torch.float64)
+    u, d = decode_schedule(logits, prob)
+    d2 = bounded_durations(logits[:, 40:], prob.T, prob.delta_min, prob.delta_max)
+    assert torch.allclose(d, d2)
+    x0 = torch.randn(4, 3, dtype=torch.float64)
+    J_up = evaluate_cost(swi, u.to(swi.device, torch.float32), d.to(swi.device, torch.float32),
+                         x0.to(swi.device, torch.float32)).double().cpu()
+    J = CLQRTorch(prob).cost(u, d, x0)
+    assert torch.allclose(J_up, J, rtol=1e-3)

@@ -133,13 +133,13 @@ the timing included non-converged runs; worth asking the authors.
 
 ## 2026-12-02 — Things in the Report that do not match the Paper / OCSLC / this repo
 
-1. **It analyzed code that is not on GitHub.** It cites `src/optimal_control.py`, a sigmoid+bisection decoder,
-   23 passing tests and "base commit 5446dbf" with "pre-existing edits". GitHub `5446dbf` has no
-   `optimal_control.py`, a softmax decoder, and 4 test files (2 broken). It also says "No original implementation
-   file was modified", so the analyzed tree was someone's local, unpushed version. Its code-level statements
-   do not describe the GitHub repo.
-2. **Wrong about the gradient helper.** It says `evaluate_gradient_batch` "also uses AD; it is not a separate
-   analytical training method". In the GitHub code it is a hand-written placeholder that is wrong (D2 above).
+1. ~~It analyzed code that is not on GitHub.~~ **Corrected 2026-12-02 evening:** the author pushed that
+   version to `main` at 16:40 (commit `2201a64`, "last gradient stuff from one year ago": `src/optimal_control.py`
+   with `evaluate_cost` + `bounded_durations`, rewritten `training.py`/`validation.py`; `03ac68c` now ignores
+   `models/`, `dump/`, `review_results/`, `reports/`). So the Report describes upstream `main`, not a phantom tree.
+2. In that upstream version `evaluate_gradient_batch` does use autograd, as the Report says. It is correct but it is
+   **not** an analytic gradient: training there differentiates through `matrix_exp` (our D2 is the analytic one).
+   The upstream cost has no factor-½ bug. Its float32 + optional Taylor expm match OCSLC rather than the exact cost.
 3. **Silent assumption δ ≤ T/10.** It treats δ ∈ [1e-8, T/10] as "the default bounds". That cap is in OCSLC's
    code, not in the Paper text (which only states δ ≥ δmin and Σδ = T). We follow the code (D4), but the Paper
    should state it.
@@ -219,3 +219,14 @@ README rewritten (installation merged in).
 4. Other Paper benchmarks: stiff system (Sec. V-A) and cart-pole with state constraints (Sec. V-B) — the latter
    needs a way to handle state constraints in the network.
 5. Ask the authors: the δ ≤ T/10 cap and log barrier not in the Paper; multiple-shooting convergence; warm start.
+
+## 2026-12-02 — Merge with upstream `main` (2201a64, 03ac68c)
+
+Branch `analytic-gradient-benchmark` = our work + merge of `origin/main`. Conflicts in `src/optimal_control.py`,
+`src/training.py`, `src/validation.py`: kept ours (superset: analytic gradient, float64, tests, benchmark,
+metadata) and re-added upstream's public functions `matrix_exp`, `evaluate_cost`, `bounded_durations` to
+`src/optimal_control.py` (test `test_upstream_compat_functions_agree`). Method names `decode`/`policy` were
+already identical. Upstream `SwiLinNN(system=..., control_bounds=..., duration_bounds=...)` arguments are
+replaced by `problem=CLQRProblem(...)`. Adopted upstream `.gitignore`: trained models (`models/`) are no longer
+pushed; only the small benchmark outputs (`benchmarks/results/main/{summary.json, per_state.csv, plots/}`)
+are force-added. Re-create models with `python -m src.training` (settings in `decisions.md` D5–D6, D10).

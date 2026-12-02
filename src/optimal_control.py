@@ -319,3 +319,78 @@ def decode_schedule(logits: torch.Tensor, prob: CLQRProblem, iters: int = 100):
     u = 0.5 * (ub + lb) + 0.5 * (ub - lb) * torch.tanh(a)
     delta = _BoxSimplexSigmoid.apply(b, prob.delta_min, prob.delta_max, prob.T, iters)
     return u, delta
+
+
+# ============================================================================
+# Compatibility with upstream commit 2201a64 (author's version of this module)
+# Same cost formula and decoder; kept so code written against that API keeps working.
+# New code should use CLQRTorch / clqr_cost / decode_schedule above.
+# ============================================================================
+
+def matrix_exp(swi, matrix):
+    """torch.matrix_exp, or OCSLC's truncated Taylor series if swi.exponential == 'ocslc'."""
+    if getattr(swi, 'exponential', 'exact') == 'exact':
+        return torch.linalg.matrix_exp(matrix)
+    from math import factorial
+    count = 100
+    error = swi.time_horizon ** 6 / factorial(6)
+    for k in range(7, 100):
+        if error < 1e-6:
+            count = k
+            break
+        error *= swi.time_horizon / k
+    result = torch.eye(matrix.shape[-1], dtype=matrix.dtype, device=matrix.device).expand_as(matrix)
+    term = result
+    for k in range(1, count + 1):
+        term = term @ matrix / k
+        result = result + term
+    return result
+
+
+def evaluate_cost(swi, u, durations, x0, return_states=False):
+    """Batched cost on a legacy SwiLin object; shapes (B,N,m), (B,N), (B,n). Autograd through expm."""
+    batch, phases, inputs = u.shape
+    n = swi.n_states
+    if (phases, inputs) != (swi.n_phases, swi.n_inputs):
+        raise ValueError("Control dimensions do not match system")
+    d = durations.to(u).reshape(batch, phases)
+    x = x0.to(u).reshape(batch, n, 1)
+    Q, R, terminal = (v.to(u) for v in (swi.Q, swi.R, swi.E_term))
+    cost = u.sum(dim=(1, 2)) * 0
+    states = [x.squeeze(-1)]
+    for i in range(phases):
+        A = swi.A[i].to(u)
+        B = swi.B[i].to(u) if inputs else u.new_zeros((n, 0))
+        C = u.new_zeros((3 * n + inputs, 3 * n + inputs))
+        C[:n, :n] = -A.T
+        C[:n, n:2 * n] = torch.eye(n, dtype=u.dtype, device=u.device)
+        C[n:2 * n, n:2 * n] = -A.T
+        C[n:2 * n, 2 * n:3 * n] = Q
+        C[2 * n:3 * n, 2 * n:3 * n] = A
+        C[2 * n:3 * n, 3 * n:] = B
+        H = matrix_exp(swi, d[:, i, None, None] * C)
+        E = H[:, 2 * n:3 * n, 2 * n:3 * n]
+        L = E.transpose(-1, -2) @ H[:, n:2 * n, 2 * n:3 * n]
+        running = (x.transpose(-1, -2) @ L @ x).reshape(batch)
+        if inputs:
+            ui = u[:, i, :, None]
+            M = E.transpose(-1, -2) @ H[:, n:2 * n, 3 * n:]
+            K = B.T @ E.transpose(-1, -2) @ H[:, :n, 3 * n:]
+            K = K + K.transpose(-1, -2)
+            running = running + (2 * x.transpose(-1, -2) @ M @ ui + ui.transpose(-1, -2) @ K @ ui).reshape(batch)
+            running = running + (ui.transpose(-1, -2) @ R @ ui).reshape(batch) * d[:, i]
+            x = E @ x + H[:, 2 * n:3 * n, 3 * n:] @ ui
+        else:
+            x = E @ x
+        cost = cost + 0.5 * running
+        states.append(x.squeeze(-1))
+    cost = cost + 0.5 * (x.transpose(-1, -2) @ terminal @ x).reshape(batch)
+    return (cost, torch.stack(states, dim=1)) if return_states else cost
+
+
+def bounded_durations(logits, horizon, lower, upper):
+    """Upstream name for the box/simplex duration decoder (see _BoxSimplexSigmoid)."""
+    n = logits.shape[-1]
+    if abs(n * upper - horizon) < 1e-12 or abs(n * lower - horizon) < 1e-12:
+        return torch.full_like(logits, horizon / n)
+    return _BoxSimplexSigmoid.apply(logits, lower, upper, horizon, 100).to(logits.dtype)
