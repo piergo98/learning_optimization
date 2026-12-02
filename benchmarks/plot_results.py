@@ -140,7 +140,54 @@ def main(run_dir):
     axs[2].set_ylabel('states'); axs[2].set_xlabel('time [s]'); axs[2].legend(fontsize=7, ncol=2, frameon=False)
     fig.suptitle(f"Paper's initial state x0 = {np.round(x0, 3).tolist()}: network vs solver")
     fig.tight_layout(); fig.savefig(os.path.join(out, 'paper_x0_schedule.png'), dpi=160); plt.close(fig)
+    # ------------------------------------------------------------------ 5. all methods, open-loop simulation
+    gaps = [100 * (r[nets[0]]['J'] - r['J_best_solver']) / r['J_best_solver'] for r in rows]
+    worst = int(np.argmax(gaps))
+    for idx, fname in ((0, 'all_methods_paper_x0.png'), (worst, 'all_methods_worst_network_state.png')):
+        plot_all_methods(rows[idx], nets + solvers, color, prob, os.path.join(out, fname),
+                         'Paper\'s initial state' if idx == 0 else 'state where the best network is worst')
     print('Plots written to', out)
+
+
+def simulate(prob, u, d, x0, pts=12):
+    """Exact open-loop state trajectory of a schedule on a fine time grid."""
+    t_all, x_all, x, t = [], [], np.asarray(x0, float), 0.0
+    for i in range(prob.N):
+        for s in np.linspace(0, d[i], pts, endpoint=False):
+            Phi, Gam, *_ = phase_matrices_numpy(prob.A[0], prob.B[0], prob.Q, s)
+            t_all.append(t + s); x_all.append(Phi @ x + Gam @ u[i:i + 1])
+        Phi, Gam, *_ = phase_matrices_numpy(prob.A[0], prob.B[0], prob.Q, d[i])
+        x, t = Phi @ x + Gam @ u[i:i + 1], t + d[i]
+    t_all.append(t); x_all.append(x)
+    return np.array(t_all), np.array(x_all)
+
+
+def plot_all_methods(r, methods, color, prob, path, what):
+    x0 = np.array(r['x0'])
+    fig, axs = plt.subplots(5, 1, figsize=(10, 14))
+    Jb = r['J_best_solver']
+    for m in methods:
+        if m in r and not r[m].get('success', True):
+            continue
+        u = np.array(r[m]['u']).reshape(-1); d = np.array(r[m]['delta'])
+        tk = np.concatenate([[0], np.cumsum(d)])
+        lab = readable(m).replace('\n', ' ') + f"   cost {r[m]['J']:.5f} (+{100 * (r[m]['J'] - Jb) / Jb:.3f} %)"
+        axs[0].step(tk, np.append(u, u[-1]), where='post', color=color[m], lw=1.6, label=lab)
+        axs[1].plot(tk[1:], np.arange(1, len(d) + 1), 'o', color=color[m], ms=3.5)
+        t, xs = simulate(prob, u, d, x0)
+        for j in range(3):
+            axs[2 + j].plot(t, xs[:, j], color=color[m], lw=1.6)
+    axs[0].set_ylabel('input u')
+    h, l = axs[0].get_legend_handles_labels()
+    fig.legend(h, l, fontsize=8, frameon=False, loc='upper center', bbox_to_anchor=(0.5, 0.955), ncol=2)
+    axs[1].set_ylabel('interval number'); axs[1].set_title('Sampling instants (end of each interval)', fontsize=9)
+    for j in range(3):
+        axs[2 + j].set_ylabel(f'state x{j + 1}')
+    for ax in axs:
+        ax.set_xlabel('time [s]'); ax.set_xlim(0, prob.T)
+    fig.suptitle(f"Open-loop simulation of each method's optimal schedule\n{what}: x0 = {np.round(x0, 3).tolist()}"
+                 "  (non-converged solver runs omitted)", y=0.995)
+    fig.tight_layout(rect=(0, 0, 1, 0.9)); fig.savefig(path, dpi=150); plt.close(fig)
 
 
 if __name__ == '__main__':
