@@ -652,3 +652,6 @@ Findings:
 - μ = 100 reaches α ≈ 0.99 but costs 10× in accuracy. μ = 10 is anomalous (α_min 0.55, worse than no penalty):
   not explained; single run (possibly the early-stopping choice on cost + penalty); to be re-run with another seed
   before drawing conclusions.
+- **Deferred (decided 2026-12-03):** phase C (final run with ~50 000 trajectories), the μ = 10 rerun, and phase D
+  (state-noise robustness, keep/drop the Lipschitz bound) are skipped on Pannocchia's system; to be done on the
+  final system (cart-pole), where the guarantees matter. Current claim stays at K = 15 000 (ε = 9.2e-4, β = 1e-6).
