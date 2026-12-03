@@ -46,3 +46,16 @@ def test_without_filter_random_candidates_break_decrease():
     W, l = out['W'], out['l']
     ok = ~np.isnan(W[1:]) & ~np.isnan(W[:-1])
     assert np.any(W[1:][ok] > (W[:-1] - l[:-1])[ok] + 1e-6)
+
+
+def test_zero_u_at_origin_gives_equilibrium_and_relative_loss():
+    from src.training import SwiLinNN, _loss_from_cost
+    torch.manual_seed(0)
+    net = SwiLinNN([3, 32, 32, PROB.N * 2], activation='tanh', problem=PROB, zero_u_at_origin=True)
+    u, d = net.policy(torch.zeros(1, 3))
+    assert torch.all(u == 0) and abs(d.sum().item() - PROB.T) < 1e-9
+    assert float(net.ocp.cost(u, d, torch.zeros(1, 3, dtype=torch.float64))) == 0.0
+    # relative loss of the zero-input plan is exactly 1 (Lyapunov terminal cost)
+    x = torch.tensor([[1.0, -2.0, 0.5]], dtype=torch.float64)
+    J = net.ocp.cost(torch.zeros(1, PROB.N, 1, dtype=torch.float64), d.detach(), x)
+    assert abs(_loss_from_cost(net, J, x, 'relative').item() - 1.0) < 1e-10

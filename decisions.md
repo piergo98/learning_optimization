@@ -367,3 +367,34 @@ Benchmark `benchmarks/closed_loop_benchmark.py`, t_final = 20 s, 51 states, tanh
   (c) accept the network when it is within a margin of the fallback — NOT allowed, it breaks the guarantee.
 - Timing: network 2 ms per step for the batch of 51 (single CPU thread); filter (3 exact costs) ~20 ms per step
   for the batch of 51 (≈ 0.4 ms per state); solver 387 ms per step per state.
+
+## 2026-12-03 — Fixes for the network near the origin (tested on the unbounded tanh 3×256 network)
+
+Options added: `SwiLinNN(zero_u_at_origin=True)` (input logits f(x) − f(0) ⇒ u(0) = 0 exactly; durations free;
+needs a symmetric input box) and `train_neural_network(loss_type='relative')` (loss = mean J / (½x0ᵀEx0), i.e.
+cost relative to the zero-input plan). CLI: `--zero-u-at-origin`, `--loss relative`. Saved in the `.json`.
+Three runs, same settings as before (300 epochs, seed 0; ~850 s each, three in parallel). Evaluation:
+`benchmarks/variant_eval.py` → `benchmarks/results/working_note_variants/variants.json`. "Near origin" = 20 extra
+states x0 = s·v, s log-uniform in [0.01, 0.3] (solver: single shooting, 20/20 Solve_Succeeded). Gaps vs solver, %.
+
+| Variant | gap 51 states mean / max | gap near origin mean / max | closed loop + filter: cost, accepted | network alone: decrease violated, ‖x(20)‖ |
+|---|---|---|---|---|
+| baseline | 0.083 / 0.71 | 64.6 / 281 | 6.4094, 2.1 % | 90 %, 3e-2 |
+| zero u at origin | 0.078 / 0.46 | 17.9 / 66 | 6.4093, 13.7 % | 14 %, 7e-7 |
+| relative loss | 0.069 / 0.29 | 2.4 / 12.9 | 6.4088, 6.3 % | 92 %, 6e-3 |
+| both | 0.068 / 0.32 | **1.9 / 5.9** | 6.4089, 7.1 % | 48 %, 6e-6 |
+
+Findings:
+- Both fixes help open loop; the relative loss is what fixes accuracy near the origin (65 % → 2 %); the zero-u
+  construction gives the exact equilibrium (without it u(0) = 0.045 even with the relative loss). Combined is
+  best near the origin; far from it all variants are similar (differences ≤ 0.015 % mean, one seed only).
+- Closed-loop cost is the same for all (6.409 ± 0.001): it is dominated by the first plan.
+- **Acceptance by the filter stays low (6–14 %).** Not structural: the solver's plans were accepted in 95 % of the
+  steps (step 2, 3 states). Re-planning does improve on the shifted plan, but by less than the network's error
+  (~0.05 %). With the relative loss acceptance at W ≥ 0.1 rose from 2–28 % to 23–36 %.
+- "Network alone" with zero u at origin converges to the origin (‖x(20)‖ ≤ 7e-7), but still violates the
+  report's decrease condition W_{k+1} ≤ W_k − ℓ_k in 14–48 % of the steps, so it has no guarantee without the filter.
+- Idea, not tested: polish the network plan by solving for u with the network's δ fixed — a convex quadratic
+  program with box bounds (40 variables) — to close the 0.05 % gap cheaply and raise acceptance.
+- Recommendation for step 3: use zero_u_at_origin + relative loss. (Single seed; differences between the
+  last two variants far from the origin are within noise.)

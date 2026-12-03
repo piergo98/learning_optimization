@@ -93,6 +93,7 @@ if TORCH_AVAILABLE:
             output_activation: str = 'linear',
             nonnegative_weights: Optional[List[int]] = None,
             problem: Optional[CLQRProblem] = None,
+            zero_u_at_origin: bool = False,
         ):
             super(SwiLinNN, self).__init__()
             
@@ -108,6 +109,11 @@ if TORCH_AVAILABLE:
             self.layer_sizes = layer_sizes
             self.activation = activation
             self.output_activation = output_activation
+            # If True, the input logits are f(x) - f(0): with a symmetric input box, u(0) = tanh(0) = 0 exactly,
+            # so the plan at the origin is u = 0 (an equilibrium). Duration logits are left free.
+            self.zero_u_at_origin = zero_u_at_origin
+            if zero_u_at_origin and not np.allclose(self.problem.u_lb, -self.problem.u_ub):
+                raise ValueError("zero_u_at_origin needs a symmetric input box")
 
             # Build layers
             self.layers = nn.ModuleList()
@@ -155,7 +161,15 @@ if TORCH_AVAILABLE:
             return swi_lin
         
         def forward(self, x):
-            """Forward pass."""
+            """Forward pass. Returns (output, activations); see zero_u_at_origin."""
+            out, acts = self._forward_raw(x)
+            if self.zero_u_at_origin:
+                out0, _ = self._forward_raw(torch.zeros(1, x.shape[-1], dtype=x.dtype, device=x.device))
+                nu = self.problem.N * self.problem.m
+                out = torch.cat([out[..., :nu] - out0[..., :nu], out[..., nu:]], dim=-1)
+            return out, acts
+
+        def _forward_raw(self, x):
             acts = []
             for i, layer in enumerate(self.layers):
                 x = layer(x)
@@ -718,6 +732,7 @@ if TORCH_AVAILABLE:
         save_history: bool = False,
         save_history_path: Optional[str] = None,
         save_model: bool = False,
+        loss_type: str = 'absolute',
         save_model_path: Optional[str] = None,
         early_stopping: bool = False,
         early_stopping_patience: int = 20,
@@ -953,7 +968,7 @@ if TORCH_AVAILABLE:
                 # evaluate the exact Paper cost; backward uses the analytic adjoint gradient by default.
                 controls_reshaped, deltas_batch = network.decode(output)
                 J_batch = clqr_cost(network.ocp, controls_reshaped, deltas_batch, X_batch, gradient=gradient)
-                loss = J_batch.mean()
+                loss = _loss_from_cost(network, J_batch, X_batch, loss_type)
                 
                 # Backward pass
                 loss.backward()
@@ -994,7 +1009,7 @@ if TORCH_AVAILABLE:
                     
                     val_controls, val_deltas = network.decode(val_output)
                     J_val = network.ocp.cost(val_controls, val_deltas, X_val)
-                    avg_val_loss = J_val.mean().item()
+                    avg_val_loss = _loss_from_cost(network, J_val, X_val, loss_type).item()
                     history['val_loss'].append(avg_val_loss)
             
             # Compute Jacobian singular values if enabled
@@ -1163,13 +1178,27 @@ if TORCH_AVAILABLE:
 # ============================================================================
 
 
+def _loss_from_cost(network, J, X, loss_type: str) -> torch.Tensor:
+    """'absolute': mean J. 'relative': mean J / (1/2 x0'E x0), the cost relative to the zero-input plan when E
+    is the Lyapunov terminal cost (then the ratio is in (0, 1] for the optimum); weights states near the origin
+    as much as far ones."""
+    if loss_type == 'absolute':
+        return J.mean()
+    if loss_type == 'relative':
+        E = torch.as_tensor(network.problem.E, dtype=J.dtype, device=J.device)
+        Xd = X.to(J.dtype)
+        ref = 0.5 * torch.einsum('bi,ij,bj->b', Xd, E, Xd).clamp_min(1e-12)
+        return (J / ref).mean()
+    raise ValueError("loss_type must be 'absolute' or 'relative'")
+
+
 def build_network(meta: Dict) -> "SwiLinNN":
     """Rebuild a SwiLinNN from the metadata saved next to a checkpoint (see train_pannocchia)."""
     # Old checkpoints have no 'terminal' key: they were trained on the Paper problem (CARE terminal cost).
     prob = pannocchia_problem(meta['N'], delta_max=meta.get('delta_max'),
                               delta_min=meta.get('delta_min', 1e-8), terminal=meta.get('terminal', 'care'))
     return SwiLinNN(layer_sizes=meta['layer_sizes'], n_phases=meta['N'], activation=meta['activation'],
-                    problem=prob)
+                    problem=prob, zero_u_at_origin=meta.get('zero_u_at_origin', False))
 
 
 def load_trained(path: str, device: str = 'cpu') -> Tuple["SwiLinNN", Dict]:
@@ -1198,6 +1227,8 @@ def train_pannocchia(
     early_stopping_patience: int = 100,
     delta_min: float = 1e-8,
     terminal: str = 'care',
+    zero_u_at_origin: bool = False,
+    loss_type: str = 'absolute',
 ):
     """Train a SwiLinNN on the Paper Sec. V-C problem (Pannocchia's system) with the analytic gradient.
 
@@ -1209,7 +1240,8 @@ def train_pannocchia(
     torch.manual_seed(seed); np.random.seed(seed)
     prob = pannocchia_problem(N, delta_min=delta_min, terminal=terminal)
     layer_sizes = [prob.n, *hidden, N * (prob.m + 1)]
-    net = SwiLinNN(layer_sizes=layer_sizes, n_phases=N, activation=activation, problem=prob)
+    net = SwiLinNN(layer_sizes=layer_sizes, n_phases=N, activation=activation, problem=prob,
+                   zero_u_at_origin=zero_u_at_origin)
 
     lo = torch.tensor(prob.x0_box[0], dtype=torch.float32)
     hi = torch.tensor(prob.x0_box[1], dtype=torch.float32)
@@ -1225,7 +1257,7 @@ def train_pannocchia(
     logdir = os.path.join(root, 'logs', name)
     meta = dict(problem=prob.name, N=N, T=prob.T, layer_sizes=layer_sizes, activation=activation,
                 decoder='u=tanh box; delta=sigmoid+bisection box-simplex (optimal_control.decode_schedule)',
-                delta_min=prob.delta_min, delta_max=prob.delta_max, terminal=prob.terminal, u_lb=prob.u_lb.tolist(),
+                delta_min=prob.delta_min, delta_max=prob.delta_max, terminal=prob.terminal, zero_u_at_origin=zero_u_at_origin, loss_type=loss_type, u_lb=prob.u_lb.tolist(),
                 u_ub=prob.u_ub.tolist(), x0_box=[b.tolist() for b in prob.x0_box], gradient=gradient,
                 n_epochs=n_epochs, samples_per_epoch=samples_per_epoch, batch_size=batch_size,
                 learning_rate=learning_rate, weight_decay=weight_decay, seed=seed, created=date)
@@ -1237,7 +1269,7 @@ def train_pannocchia(
         resample_every=1, resample_fn=lambda epoch: sample(samples_per_epoch), verbose=True,
         tensorboard_logdir=logdir, save_history=True, early_stopping=True,
         early_stopping_patience=early_stopping_patience, early_stopping_min_delta=1e-6,
-        gradient=gradient,
+        gradient=gradient, loss_type=loss_type,
     )
     meta['train_time_s'] = time.time() - t0
     meta['best_val_loss'] = float(min(history['val_loss']))
@@ -1299,8 +1331,11 @@ if __name__ == "__main__":
     ap.add_argument('--patience', type=int, default=100)
     ap.add_argument('--delta-min', type=float, default=1e-8, help='Paper/OCSLC: 1e-8; Working note: 0.01')
     ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov'])
+    ap.add_argument('--zero-u-at-origin', action='store_true', help='input logits f(x) - f(0)')
+    ap.add_argument('--loss', default='absolute', choices=['absolute', 'relative'])
     a = ap.parse_args()
     train_pannocchia(N=a.N, hidden=a.hidden, activation=a.activation, n_epochs=a.epochs,
                      samples_per_epoch=a.samples_per_epoch, batch_size=a.batch_size, learning_rate=a.lr,
                      gradient=a.gradient, seed=a.seed, tag=a.tag, early_stopping_patience=a.patience,
-                     delta_min=a.delta_min, terminal=a.terminal)
+                     delta_min=a.delta_min, terminal=a.terminal, zero_u_at_origin=a.zero_u_at_origin,
+                     loss_type=a.loss)
