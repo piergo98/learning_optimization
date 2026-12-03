@@ -230,3 +230,80 @@ already identical. Upstream `SwiLinNN(system=..., control_bounds=..., duration_b
 replaced by `problem=CLQRProblem(...)`. Adopted upstream `.gitignore`: trained models (`models/`) are no longer
 pushed; only the small benchmark outputs (`benchmarks/results/main/{summary.json, per_state.csv, plots/}`)
 are force-added. Re-create models with `python -m src.training` (settings in `decisions.md` D5–D6, D10).
+
+## 2026-12-03 — Review of `report.tex` (Lipschitz-bounded policy + stability certificate)
+
+Checks run on the trained 3×256 tanh network (4096 uniform x0 in the training box; scripts were throw-away):
+- **Terminal cost.** E = CARE with K = −R⁻¹BᵀE does **not** satisfy the report's terminal condition (Eq. termLMI)
+  for any δ > 0 (max eigenvalue +5e-5 at δ = 0.01, +6.8 at δ = 1): zero-order hold is worse than continuous
+  feedback. For this stable A, K = 0 with E = Lyapunov solution of AᵀE + EA + Q = 0 satisfies it with equality
+  for every δ (eig E: 0.39, 0.70, 5.0 vs CARE 0.13, 0.39, 1.62). Adopting it changes the problem vs the Paper.
+- **Decrease of the network's own cost** Δ(x) = V(F(x)) − V(x): negative on all samples, Δ/V ∈ [−0.72, −0.02].
+- Empirical Lipschitz of x ↦ (u, δ): median 2.6, max 8.1. δ₀ ∈ [0.010, 0.47]. F(x) leaves the box for 6 % of x.
+- **Certificate grid size.** With the report's composed constants (L_Δ = L_V(1+L_F), sampled sups: L_V = 27,
+  L_F = 477, L_Δ ≈ 1.3e4) the covering radius is h ≈ 1e-6 → ~1e19 grid points: impossible. With the sampled
+  local slope of Δ (max 2.9) h ≈ 0.25–0.45 → 4e3–2.5e4 points, i.e. a training-sized grid. The certificate is
+  practical only with tight per-cell bounds on Lip(Δ), which must be certified (not sampled).
+
+**Plan agreed after the review (2026-12-03):**
+1. δmin = 0.01 (physical) and terminal cost E = Lyapunov solution (zero terminal feedback); retrain and re-run
+   the benchmark (the solver must use the same E and δmin).
+2. Online safety filter (report Sec. 5, "Fallback") in the closed-loop simulation. In steps 1–4 it is a
+   **stability** filter: no state constraints are active (terminal set contains the box with K = 0, E = Lyapunov),
+   so it only checks the cost decrease J(network plan) ≤ J(shifted previous plan). In step 5 the same filter
+   also checks state-constraint feasibility.
+3. Lipschitz-bounded (sandwich) network with bound ≈ 10; keep our sigmoid + bisection decoder.
+4. Rigorous per-cell certificate. Training grid = coarsest level of the certification grid (jittered grid for the
+   cost term, grid nodes for the decrease penalty); refined failing cells are fed back into training.
+5. **After steps 1–4: hard state constraints in the network output.** Decided 2026-12-03: apply it first to
+   Pannocchia's system (Sec. V-C), then to the cart-pole. Its ±100 box is never active, so step 5 needs tighter,
+   active state limits chosen by us (to be stated as our choice, not the Paper's). Two candidates, to compare:
+   - *Radial (gauge-like) map on the joint plan (u, δ):* latent cube → direction d; bisection along the ray
+     c(x₀) + t·d for the first active constraint (node states, terminal set, input, durations). Always feasible;
+     differentiable through the active constraint (implicit function rule). Bijective only if the feasible set
+     is star-shaped around c(x₀) (it is not convex in δ). Needs a strictly feasible interior plan c(x₀) (zero
+     input for stable A; shifted previous plan online). About 20 rollouts per evaluation.
+   - *Differentiable projection layer (quadratic program):* δ from the current decoder, then project u onto
+     the polytope {node states, terminal set, |u| ≤ 1}, which is affine in u once δ is fixed (exact). Leaves
+     already feasible outputs unchanged; can be infeasible for the network's δ (would need slacks).
+   Until then: constraint penalties in the loss + the online safety filter.
+   **Assessment (2026-12-03):** the radial map is correct (feasible by construction) but needs a strictly
+   feasible interior plan c(x₀) and distorts outputs that are already feasible. The projection layer is the
+   preferred first try: it only needs a non-empty feasible set, leaves feasible outputs unchanged, is exact
+   with δ fixed inside the layer (the network still outputs u and δ jointly, training stays end to end), and is
+   small (N = 40: ~40 variables, ~240 inequalities). Its caveat: infeasible for some network δ → slacks.
+   Importance of constraint verification: low for Sec. V-C (limits inactive), a hypothesis of both stability
+   theorems of the report, high for the cart-pole and for any publication. The online safety filter is the
+   cheapest guarantee; a hard output layer then reduces fallbacks rather than being needed for safety.
+
+## 2026-12-03 — Step 1.1 and 1.2 done (problem options, terminal ingredients)
+
+**1.1 Problem options.** `pannocchia_problem(N, delta_min=1e-8, terminal='care')`: defaults = Paper/OCSLC
+(unchanged, test `test_default_problem_is_unchanged`). `terminal='lyapunov'` gives E from AᵀE + EA + Q = 0 and
+K_term = 0. `CLQRProblem` has new fields `terminal`, `K_term`. Training: `--delta-min`, `--terminal`; both saved
+in the checkpoint `.json` (old checkpoints without the key load as the Paper problem). OCSLC hard-codes the
+duration box [1e-8, T/10]; `OCSLCSolver._build` now overwrites `lb_opt_var`/`ub_opt_var` (IPOPT reads them at
+solve time). Choice: the solver's LQR warm start keeps using the CARE solution (= Paper warm start) whatever the
+terminal cost.
+
+Solver (single shooting, Paper warm start) at the Paper x0, N = 40, all `Solve_Succeeded`:
+
+| δmin | terminal | J (exact) | min δ | durations at δmin |
+|---|---|---|---|---|
+| 1e-8 | CARE (Paper) | 12.724567 | 2.1e-5 | 0 |
+| 0.01 | CARE | 12.724645 (+0.0006 %) | 0.01 | 1 |
+| 0.01 | Lyapunov | 12.725211 (+0.005 %) | 0.01 | 1 |
+
+Only one x0 so far; the 51-state benchmark (step 1.3) is still to do.
+
+**1.2 `src/terminal.py`** (tests: `tests/test_terminal.py`), for δmin = 0.01, Lyapunov terminal:
+- Terminal condition: holds with **equality for every δ** — exact (identity L(δ) = E − e^{Aᵀδ}Ee^{Aδ}), also
+  checked on a 200-point grid (max eigenvalue 2e-15). With CARE it fails on the whole grid (max +6.8 at δ = 1).
+- Decrease rate c = λmin(S(δmin)) = **0.00975**; exact, since S(δ) is non-decreasing in δ. With δmin = 1e-8,
+  c = 1e-8.
+- Terminal set: largest α with {xᵀEx ≤ α} inside the ±100 state box is 4006 (K = 0, so no input condition).
+- Rigorous reachable-set bound: for every x0 in the training box, every |u| ≤ 1 and any durations,
+  ‖x(t)‖_E ≤ 8.06 + 13.97 = 22.04 for all t ≥ 0 (decay rate λmin(Q)/(2λmax(E)) = 0.1). 22.04² = 486 ≤ 4006, so
+  **the terminal constraint and the ±100 state limits can never be active** from the training box: the
+  constrained problem of the Working note equals the unconstrained one there (at least for the network
+  sampling box; Ω_β etc. still to be defined).

@@ -16,6 +16,7 @@ import time
 from typing import Dict, Optional, Tuple
 
 import numpy as np
+import scipy.linalg
 
 from src.optimal_control import CLQRProblem, cost_numpy, rollout_numpy
 
@@ -68,9 +69,10 @@ class OCSLCSolver:
             mpc.set_cost_function(p.Q, p.R, x0, p.E)
             mpc.set_initial_guess(x0)
             mpc.create_solver('ipopt', **self.ipopt_opts)
-        # OCSLC hard-codes these duration bounds; make sure they match our problem
-        lb = mpc.lb_opt_var[mpc.shift - 1::mpc.shift]; ub = mpc.ub_opt_var[mpc.shift - 1::mpc.shift]
-        assert np.allclose(lb, p.delta_min) and np.allclose(ub, p.delta_max), "OCSLC duration box differs"
+        # OCSLC hard-codes the duration box [1e-8, T/10] (switched_linear_mpc.py); IPOPT reads lbx/ubx from
+        # these arrays at solve time, so overwrite them with our problem's box (e.g. delta_min = 0.01).
+        mpc.lb_opt_var[mpc.shift - 1::mpc.shift] = p.delta_min
+        mpc.ub_opt_var[mpc.shift - 1::mpc.shift] = p.delta_max
         return mpc
 
     # ------------------------------------------------------------------ warm starts
@@ -79,7 +81,10 @@ class OCSLCSolver:
         p = self.prob
         A, B = p.A[0], p.B[0]
         deltas = np.full(p.N, p.T / p.N)
-        K = np.linalg.inv(p.R + B.T @ p.E @ B) @ (B.T @ p.E @ A)
+        # The Paper code builds this gain from its E, which is the CARE solution. Keep using the CARE solution
+        # even when the problem's terminal cost is different, so the warm start stays the Paper's.
+        P = scipy.linalg.solve_continuous_are(A, B, p.Q, p.R)
+        K = np.linalg.inv(p.R + B.T @ P @ B) @ (B.T @ P @ A)
         xk = np.asarray(x0, float).copy()
         xs, us = [xk.flatten()], []
         for i in range(p.N):

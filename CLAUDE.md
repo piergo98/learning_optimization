@@ -4,6 +4,22 @@ Guidance for Claude Code when working in this repository. **Read `decisions.md` 
 of what was decided, why, and what was found (bugs, mismatches between Paper / OCSLC / Report, benchmark results).
 Append to it whenever you make a non-trivial choice.
 
+## Honesty and rigor (non-negotiable)
+
+We have a goal, but we proceed rigorously. Never present something as working when it is not: report failures,
+negative results, solver non-convergence, and empirical-vs-certified distinctions plainly (with the numbers).
+Sampled estimates are not certificates; a test that was skipped is reported as skipped; a result that only holds
+under a changed problem (e.g. different δmin or terminal cost) says so. If a claim in the Paper, a report or our
+own notes turns out wrong, log it in `decisions.md`.
+
+## Current roadmap
+
+`report.tex` / `report.pdf` (**Working note**, Dec 2026: Lipschitz-bounded policy, stability of the
+receding-horizon controller with optimized sampling, finite-grid certificate, safety filter) is the plan we
+follow now. Its review (what is correct, what is not, measured constants) and the agreed steps 1–5 are in
+`decisions.md`, section "2026-12-03 — Review of `report.tex`". Not to be confused with the older **Report**
+(`nmpc_policy_report-1.pdf`) referenced elsewhere in `decisions.md`.
+
 ## What this project is
 
 Research code (Univ. of Pisa, upstream `github.com/piergo98/learning_optimization`): train a neural network
@@ -15,6 +31,7 @@ using the **analytic gradient** of the exact cost, and compare it with the Paper
 - N phases, piecewise-constant input u_i, durations δ_i; mode of phase i is `A[i % K], B[i % K]`.
 - Cost (Paper Eq. 1a): `J = ½∫(xᵀQx + uᵀRu)dt + ½x(T)ᵀE x(T)`, computed exactly with Van Loan exponentials.
 - Constraints (as in OCSLC, see decisions.md): `|u| ≤ 1`, `δ_i ∈ [1e-8, T/10]`, `Σδ = T`.
+  Working-note variant: `pannocchia_problem(delta_min=0.01, terminal='lyapunov')` (defaults stay the Paper's).
 - Default problem = Paper Sec. V-C ("Pannocchia" system): `pannocchia_problem(N=40)`.
 - Training is unsupervised: loss = mean J(x0, decode(NN(x0))) over x0 sampled from `problem.x0_box`.
 - The network output is mapped to a feasible schedule by `decode_schedule`: `u = tanh` box,
@@ -26,6 +43,7 @@ using the **analytic gradient** of the exact cost, and compare it with the Paper
 |---|---|
 | `src/optimal_control.py` | **Core.** `CLQRProblem`, `pannocchia_problem`, `CLQRTorch` (batched exact cost, `cost_and_grad` = analytic adjoint gradient), `clqr_cost(..., gradient='analytic'|'autograd')`, `decode_schedule`, and independent NumPy references `cost_numpy`/`rollout_numpy`. |
 | `src/training.py` | `SwiLinNN` (holds `.problem`, `.ocp`; `.decode()`, `.policy()`), `train_neural_network(..., gradient=)`, `train_pannocchia` (`python -m src.training`), `load_trained`. Legacy `evaluate_cost_functional[_batch]` (bug fixed) and `evaluate_gradient_batch` (now delegates to the adjoint). |
+| `src/terminal.py` | Working note Sec. 3: stage matrix, terminal condition check, decrease rate c, terminal-set level, rigorous reachable-set bound. `python -m src.terminal`. |
 | `src/ocslc_baseline.py` | `OCSLCSolver`: the Paper's solver set up as in `OCSLC/examples/stable_sys_benchmark.py`, with offline/online timing. `ms` = built once (x0 is a parameter); `ss` = rebuilt per x0. |
 | `src/validation.py` | `ModelValidator`: NN vs OCSLC at one x0, constraint check, comparison plot. |
 | `src/switched_system_simulator.py` | ODE simulation; `simulate_mpc` = closed-loop replanning with a `SwiLinNN` (uses `policy`). |

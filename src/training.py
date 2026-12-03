@@ -1165,7 +1165,9 @@ if TORCH_AVAILABLE:
 
 def build_network(meta: Dict) -> "SwiLinNN":
     """Rebuild a SwiLinNN from the metadata saved next to a checkpoint (see train_pannocchia)."""
-    prob = pannocchia_problem(meta['N'])
+    # Old checkpoints have no 'terminal' key: they were trained on the Paper problem (CARE terminal cost).
+    prob = pannocchia_problem(meta['N'], delta_max=meta.get('delta_max'),
+                              delta_min=meta.get('delta_min', 1e-8), terminal=meta.get('terminal', 'care'))
     return SwiLinNN(layer_sizes=meta['layer_sizes'], n_phases=meta['N'], activation=meta['activation'],
                     problem=prob)
 
@@ -1194,6 +1196,8 @@ def train_pannocchia(
     tag: Optional[str] = None,
     device: Optional[str] = None,
     early_stopping_patience: int = 100,
+    delta_min: float = 1e-8,
+    terminal: str = 'care',
 ):
     """Train a SwiLinNN on the Paper Sec. V-C problem (Pannocchia's system) with the analytic gradient.
 
@@ -1203,7 +1207,7 @@ def train_pannocchia(
     """
     device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
     torch.manual_seed(seed); np.random.seed(seed)
-    prob = pannocchia_problem(N)
+    prob = pannocchia_problem(N, delta_min=delta_min, terminal=terminal)
     layer_sizes = [prob.n, *hidden, N * (prob.m + 1)]
     net = SwiLinNN(layer_sizes=layer_sizes, n_phases=N, activation=activation, problem=prob)
 
@@ -1214,13 +1218,14 @@ def train_pannocchia(
     X_train = sample(samples_per_epoch)
 
     date = time.strftime('%Y%m%d_%H%M%S')
-    name = tag or f"pannocchia_N{N}_{'x'.join(map(str, hidden))}_{activation}_{gradient}_{date}"
+    variant = '' if (terminal == 'care' and delta_min == 1e-8) else f"_{terminal}_dmin{delta_min:g}"
+    name = tag or f"pannocchia_N{N}{variant}_{'x'.join(map(str, hidden))}_{activation}_{gradient}_{date}"
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
     model_path = os.path.join(root, 'models', name + '.pt')
     logdir = os.path.join(root, 'logs', name)
     meta = dict(problem=prob.name, N=N, T=prob.T, layer_sizes=layer_sizes, activation=activation,
                 decoder='u=tanh box; delta=sigmoid+bisection box-simplex (optimal_control.decode_schedule)',
-                delta_min=prob.delta_min, delta_max=prob.delta_max, u_lb=prob.u_lb.tolist(),
+                delta_min=prob.delta_min, delta_max=prob.delta_max, terminal=prob.terminal, u_lb=prob.u_lb.tolist(),
                 u_ub=prob.u_ub.tolist(), x0_box=[b.tolist() for b in prob.x0_box], gradient=gradient,
                 n_epochs=n_epochs, samples_per_epoch=samples_per_epoch, batch_size=batch_size,
                 learning_rate=learning_rate, weight_decay=weight_decay, seed=seed, created=date)
@@ -1292,7 +1297,10 @@ if __name__ == "__main__":
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--tag', default=None)
     ap.add_argument('--patience', type=int, default=100)
+    ap.add_argument('--delta-min', type=float, default=1e-8, help='Paper/OCSLC: 1e-8; Working note: 0.01')
+    ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov'])
     a = ap.parse_args()
     train_pannocchia(N=a.N, hidden=a.hidden, activation=a.activation, n_epochs=a.epochs,
                      samples_per_epoch=a.samples_per_epoch, batch_size=a.batch_size, learning_rate=a.lr,
-                     gradient=a.gradient, seed=a.seed, tag=a.tag, early_stopping_patience=a.patience)
+                     gradient=a.gradient, seed=a.seed, tag=a.tag, early_stopping_patience=a.patience,
+                     delta_min=a.delta_min, terminal=a.terminal)

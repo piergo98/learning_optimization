@@ -51,6 +51,8 @@ class CLQRProblem:
     x0_box: Optional[Tuple[np.ndarray, np.ndarray]] = None   # training distribution (not a constraint)
     state_lb: Optional[np.ndarray] = None                    # only used by the OCSLC baseline / checks
     state_ub: Optional[np.ndarray] = None
+    terminal: str = "care"                                   # how E was chosen (label, see pannocchia_problem)
+    K_term: Optional[np.ndarray] = None                      # terminal input law u = K_term x (m, n)
 
     def __post_init__(self):
         self.A = [np.atleast_2d(np.asarray(a, dtype=float)) for a in self.A]
@@ -76,20 +78,39 @@ class CLQRProblem:
         return i % len(self.A)
 
 
-def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None) -> CLQRProblem:
+TERMINAL_CHOICES = ("care", "lyapunov")
+
+
+def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min: float = 1e-8,
+                       terminal: str = "care") -> CLQRProblem:
     """Sec. V-C of the Paper, with the bounds used by OCSLC/examples/stable_sys_benchmark.py.
 
+    Defaults reproduce the Paper / OCSLC problem. Options for the Working note (report.tex, decisions.md):
+      delta_min: physical lower bound on the durations (Paper/OCSLC: 1e-8; Working note: e.g. 0.01).
+      terminal:  'care'     -> E = continuous-time Riccati solution, K_term = -R^-1 B'E (Paper/OCSLC).
+                              Does NOT satisfy the Working note's terminal condition for any delta > 0.
+                 'lyapunov' -> E solves A'E + EA + Q = 0, K_term = 0. Valid because A is Hurwitz; satisfies
+                              the terminal condition with equality for every delta (src/terminal.py).
     delta_max defaults to T/10 (OCSLC). Note: with N <= 10 that box forces/blocks a uniform grid.
     """
     A = np.array([[-0.1, 0, 0], [0, -2, -6.25], [0, 4, 0]])
     B = np.array([[0.25], [2], [0]])
     Q = np.eye(3)
     R = 0.1 * np.eye(1)
-    E = scipy.linalg.solve_continuous_are(A, B, Q, R)
+    if terminal == "care":
+        E = scipy.linalg.solve_continuous_are(A, B, Q, R)
+        K_term = -np.linalg.solve(R, B.T @ E)
+    elif terminal == "lyapunov":
+        E = scipy.linalg.solve_continuous_lyapunov(A.T, -Q)
+        E = 0.5 * (E + E.T)
+        K_term = np.zeros((B.shape[1], A.shape[0]))
+    else:
+        raise ValueError(f"terminal must be one of {TERMINAL_CHOICES}")
     T = 10.0
     return CLQRProblem(
         A=[A], B=[B], Q=Q, R=R, E=E, T=T, N=N,
-        u_lb=-1.0, u_ub=1.0, delta_min=1e-8, delta_max=T / 10 if delta_max is None else delta_max,
+        u_lb=-1.0, u_ub=1.0, delta_min=delta_min, delta_max=T / 10 if delta_max is None else delta_max,
+        terminal=terminal, K_term=K_term,
         name="pannocchia",
         x0_ref=np.array([1.3440, -4.5850, 5.6470]),
         # Training distribution: axis-aligned box containing the Paper's x0 with margin (decisions.md).
