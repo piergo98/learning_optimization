@@ -653,5 +653,17 @@ Findings:
   not explained; single run (possibly the early-stopping choice on cost + penalty); to be re-run with another seed
   before drawing conclusions.
 - **Deferred (decided 2026-12-03):** phase C (final run with ~50 000 trajectories), the μ = 10 rerun, and phase D
-  (state-noise robustness, keep/drop the Lipschitz bound) are skipped on Pannocchia's system; to be done on the
-  final system (cart-pole), where the guarantees matter. Current claim stays at K = 15 000 (ε = 9.2e-4, β = 1e-6).
+  (state-noise robustness, keep/drop the Lipschitz bound) are skipped on Pannocchia's system; postponed to the
+  paper-writing phase (on the final system, cart-pole, where the guarantees matter). Current claim stays at K = 15 000 (ε = 9.2e-4, β = 1e-6).
+
+## 2026-12-03 — End of day: where we are, what is next
+
+- Done today: step 3 (Lipschitz network, clip decoder chosen, γ = 30); step 4 dropped (deterministic certificate
+  infeasible and not scalable); phases A–B (statistical validation of the network alone; decrease-penalty
+  fine-tuning, μ = 1 best: α = 0.95 on 15 000/15 000 trajectories, accuracy unchanged).
+- **To do in the paper-writing phase** (postponed, decided with the user): final statistical certificate with
+  ~50 000 trajectories; μ sweep with several seeds (incl. the μ = 10 anomaly); state-noise robustness and the
+  keep/drop decision on the Lipschitz bound; update `report.tex` (demote Theorem 2, add the statistical part).
+- **Next (tomorrow):** step 5, state constraints on Pannocchia's system: choose active state limits, gauge on u
+  with durations from the network (entries above), stability filter with feasibility check, baseline
+  penalties + check only; then the cart-pole (terminal ingredients for an unstable system are a known gap).
