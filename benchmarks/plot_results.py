@@ -112,7 +112,8 @@ def main(run_dir):
     fig.tight_layout(); fig.savefig(os.path.join(out, 'network_vs_solver_cost.png'), dpi=160); plt.close(fig)
 
     # ------------------------------------------------------------------ 4. schedule at the Paper's x0
-    prob = pannocchia_problem(40)
+    # Old runs have no 'terminal'/'delta_min' keys: they used the Paper problem.
+    prob = pannocchia_problem(40, delta_min=S.get('delta_min', 1e-8), terminal=S.get('terminal', 'care'))
     r0 = rows[0]; x0 = np.array(r0['x0'])
     show = [nets[0], ref]
     fig, axs = plt.subplots(3, 1, figsize=(9, 9), sharex=False)

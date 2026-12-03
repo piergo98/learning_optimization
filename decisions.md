@@ -307,3 +307,63 @@ Only one x0 so far; the 51-state benchmark (step 1.3) is still to do.
   **the terminal constraint and the ±100 state limits can never be active** from the training box: the
   constrained problem of the Working note equals the unconstrained one there (at least for the network
   sampling box; Ω_β etc. still to be defined).
+
+## 2026-12-03 — Step 1.3 done: retrained networks and open-loop benchmark on the Working-note problem
+
+Problem: Pannocchia, N = 40, δ ∈ [0.01, 1], terminal = Lyapunov (K = 0). Networks retrained with the same
+settings as before (300 epochs, seed 0, analytic gradient; 575 s each, two in parallel on the GPU):
+`models/pannocchia_N40_lyapunov_dmin0.01_{tanh_256x256x256,relu_128x128}`. Benchmark: same 51 states,
+`benchmarks/results/working_note_step1/` (plots in `plots/`). Gaps vs the best successful solver run, in %.
+
+| Method | Paper x0 | gap mean / median / max | converged | time per state (median) |
+|---|---|---|---|---|
+| Network 3×256 tanh | 12.727794 | 0.083 / 0.043 / 0.707 | always feasible | 1.3 ms CPU |
+| Network 2×128 ReLU | 12.728972 | 0.152 / 0.086 / 0.900 | always feasible | 1.3 ms CPU |
+| Single shooting, Paper warm start | 12.725211 | 0.016 / 0.002 / 0.336 | 51/51 | 2.9 s |
+| Multiple shooting, Paper warm start | 12.724726 | 0.017 / 0.008 / 0.097 | 43/51 | 1.13 s |
+| Single shooting, network warm start | 12.724577 | 0.007 / 0 / 0.147 | 51/51 | 2.8 s |
+
+- Network accuracy is essentially unchanged by the problem change (tanh 0.083 vs 0.072 % mean gap before).
+- Multiple shooting: 43/51 "success" = 24 Solve_Succeeded + 19 Solved_To_Acceptable_Level (CasADi counts both;
+  same rule as the old run, which had 36/51 = 27 + 9). Still 6 Maximum_Iterations_Exceeded and 2
+  Restoration_Failed (before: 8 and 7). So δmin = 0.01 **reduces but does not remove** the stalls. All returned
+  plans have Σδ = T to 1e-14 and are re-scored with the exact cost.
+- Network warm start beats the Paper warm start on 30/51 states (31/51 before).
+
+## 2026-12-03 — Step 2: closed loop with the stability filter (`src/closed_loop.py`)
+
+Implementation (nominal, exact model): fallback = cheaper of the shifted plan and the zero-input plan
+(J = ½xᵀEx exactly); a candidate (network or solver plan) is applied only if its exact cost is ≤ the fallback's.
+Tests (`tests/test_closed_loop.py`): J(shifted plan; x_{k+1}) = W_k − ℓ_k to machine precision (equality,
+as the Lyapunov terminal cost predicts); W_{k+1} ≤ W_k − ℓ_k and W_k ≤ ½x_kᵀEx_k at every step with random
+candidates; without the filter random plans do violate the decrease (the test is not vacuous).
+
+Benchmark `benchmarks/closed_loop_benchmark.py`, t_final = 20 s, 51 states, tanh network
+(`benchmarks/results/working_note_step2/closed_loop.json`):
+
+| Method | closed-loop cost (mean) | Lyapunov violations | steps / state | final ‖x‖ max |
+|---|---|---|---|---|
+| Network + filter | 6.4094 | 0 / 4090 steps | 81 | 5e-3 |
+| Network alone | 6.4219 | decrease violated 9127 / 10123 steps (all 51 states); W > ½xᵀEx 850 | 201 | 3e-2 |
+| Uncontrolled (u = 0) | 9.6748 | 0 | 80 | 0.28 |
+| Solver (multiple shooting, warm start = network) + filter, 3 states | 12.7267 / 4.4966 / 1.7245 | 0 | 110 | 5e-5 |
+| Network + filter, same 3 states | 12.7278 / 4.4989 / 1.7263 (+0.01 / +0.05 / +0.10 %) | 0 | 81 | 3e-3 |
+
+Σℓ ≤ W_0 holds for every state with the filter (guaranteed), not for the network alone.
+
+**Honest reading: the guarantee works, but the network contributes little in closed loop.**
+- The filter accepts the network plan in only **2.1 %** of the steps. By cost level W: 28 % accepted for W ≥ 1,
+  1.6 % for 0.1 ≤ W < 1, **0 %** below 0.1. Most steps are spent near the origin, so the closed loop mostly runs
+  the shifted plan, i.e. the first network plan continued in open loop. In the nominal case that is fine
+  (cost within 0.1 % of the solver-based loop), but it is not a feedback controller doing the work.
+- Cause near the origin: **the network has no equilibrium at x = 0**: net(0) gives |u| up to 0.26 and
+  J = 0.0012 > 0. So near the origin its plan always costs more than doing nothing, and without the filter the
+  state does not converge to 0 (‖x(20)‖ up to 3e-2, decrease violated almost everywhere). This also explains the
+  larger open-loop gaps near the origin found before.
+- Away from the origin, rejections happen because the shifted plan is already near-optimal (nominal model) and
+  the network's 0.05–0.1 % error is larger than what re-planning gains.
+- Candidate fixes (not decided): (a) force u = 0 at x = 0 by construction, e.g. u-logits f(x) − f(0) (tanh(0) = 0,
+  Lipschitz bound unchanged); (b) relative-cost loss (cost / ½xᵀEx) so the network is accurate near the origin;
+  (c) accept the network when it is within a margin of the fallback — NOT allowed, it breaks the guarantee.
+- Timing: network 2 ms per step for the batch of 51 (single CPU thread); filter (3 exact costs) ~20 ms per step
+  for the batch of 51 (≈ 0.4 ms per state); solver 387 ms per step per state.

@@ -74,10 +74,12 @@ def main():
     ap.add_argument('--ms-max-iter', type=int, default=5000, help='OCSLC default is 5000')
     ap.add_argument('--skip-ms', action='store_true')
     ap.add_argument('--out', default=None)
+    ap.add_argument('--delta-min', type=float, default=1e-8, help='Paper: 1e-8; Working note: 0.01')
+    ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov'])
     args = ap.parse_args()
 
     torch.set_num_threads(1)
-    prob = pannocchia_problem(40)
+    prob = pannocchia_problem(40, delta_min=args.delta_min, terminal=args.terminal)
     rng = np.random.default_rng(args.seed)
     lo, hi = prob.x0_box
     x0s = np.vstack([prob.x0_ref, lo + (hi - lo) * rng.random((args.n_test, prob.n))])
@@ -85,7 +87,9 @@ def main():
     out = args.out or os.path.join(ROOT, 'benchmarks', 'results', time.strftime('%Y%m%d_%H%M%S'))
     os.makedirs(out, exist_ok=True)
     rows = [dict(idx=i, x0=x0s[i].tolist(), is_paper_x0=(i == 0)) for i in range(n)]
-    summary = dict(problem='Paper Sec. V-C (Pannocchia), N=40, T=10, |u|<=1, delta in [1e-8, 1]',
+    summary = dict(problem=f'Paper Sec. V-C (Pannocchia), N=40, T=10, |u|<=1, '
+                           f'delta in [{prob.delta_min:g}, {prob.delta_max:g}], terminal={prob.terminal}',
+                   delta_min=prob.delta_min, terminal=prob.terminal,
                    n_states_tested=n, seed=args.seed, x0_box=[lo.tolist(), hi.tolist()],
                    machine=dict(cpu=platform.processor() or platform.machine(),
                                 gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
@@ -97,6 +101,9 @@ def main():
     for path in args.models:
         net, meta = load_trained(path, 'cpu')
         assert meta['N'] == prob.N
+        # A network must be scored on the problem it was trained for.
+        assert (meta.get('terminal', 'care'), meta.get('delta_min', 1e-8)) == (prob.terminal, prob.delta_min), \
+            f"{path} was trained with terminal={meta.get('terminal', 'care')}, delta_min={meta.get('delta_min')}"
         name = 'NN ' + os.path.splitext(os.path.basename(path))[0]
         nets[name] = net
         with torch.no_grad():

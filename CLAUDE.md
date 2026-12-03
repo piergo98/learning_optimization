@@ -44,11 +44,13 @@ using the **analytic gradient** of the exact cost, and compare it with the Paper
 | `src/optimal_control.py` | **Core.** `CLQRProblem`, `pannocchia_problem`, `CLQRTorch` (batched exact cost, `cost_and_grad` = analytic adjoint gradient), `clqr_cost(..., gradient='analytic'|'autograd')`, `decode_schedule`, and independent NumPy references `cost_numpy`/`rollout_numpy`. |
 | `src/training.py` | `SwiLinNN` (holds `.problem`, `.ocp`; `.decode()`, `.policy()`), `train_neural_network(..., gradient=)`, `train_pannocchia` (`python -m src.training`), `load_trained`. Legacy `evaluate_cost_functional[_batch]` (bug fixed) and `evaluate_gradient_batch` (now delegates to the adjoint). |
 | `src/terminal.py` | Working note Sec. 3: stage matrix, terminal condition check, decrease rate c, terminal-set level, rigorous reachable-set bound. `python -m src.terminal`. |
+| `src/closed_loop.py` | Working note Sec. 3/5: receding-horizon closed loop with variable sampling and the stability filter (shifted plan / zero-input fallback); logs W_k, ℓ_k. |
 | `src/ocslc_baseline.py` | `OCSLCSolver`: the Paper's solver set up as in `OCSLC/examples/stable_sys_benchmark.py`, with offline/online timing. `ms` = built once (x0 is a parameter); `ss` = rebuilt per x0. |
 | `src/validation.py` | `ModelValidator`: NN vs OCSLC at one x0, constraint check, comparison plot. |
 | `src/switched_system_simulator.py` | ODE simulation; `simulate_mpc` = closed-loop replanning with a `SwiLinNN` (uses `policy`). |
 | `src/switched_linear_torch.py` | Legacy `SwiLin` (float32, Taylor expm). Still used for `model.sys.A/B` and by old notebooks. Not used for training. |
 | `benchmarks/benchmark_nn_vs_ocslc.py` | NN vs OCSLC benchmark (cost + time). Results in `benchmarks/results/<run>/`. |
+| `benchmarks/closed_loop_benchmark.py` | Closed loop: network ± filter, uncontrolled, solver-based (subset). Needs a `terminal='lyapunov'` model. |
 | `benchmarks/plot_results.py` | Plots for a benchmark run → `benchmarks/results/<run>/plots/`. |
 | `benchmarks/architecture_sweep.py` | Network-size study (depth × width × activation), reuses the solver costs of `results/main`. |
 | `examples/NN_MPC.py` | Closed-loop MPC with a trained checkpoint (`--model`). |
@@ -65,7 +67,8 @@ Run everything **from the repo root** with the venv, and always unset `PYTHONPAT
 env -u PYTHONPATH venv/bin/python -m pytest --no-cov                              # all tests (~50 s)
 env -u PYTHONPATH venv/bin/python -m src.training --hidden 128 128 --epochs 1500    # train (GPU if available)
 env -u PYTHONPATH venv/bin/python -m src.validation --model models/<name>.pt        # NN vs OCSLC at Paper x0
-env -u PYTHONPATH venv/bin/python -m benchmarks.benchmark_nn_vs_ocslc --models models/<name>.pt --n-test 50
+env -u PYTHONPATH venv/bin/python -m benchmarks.benchmark_nn_vs_ocslc --models models/<name>.pt --n-test 50   # add --delta-min 0.01 --terminal lyapunov for Working-note models
+env -u PYTHONPATH venv/bin/python -m benchmarks.closed_loop_benchmark --model models/<lyapunov model>.pt --t-final 20 --solver-states 3
 env -u PYTHONPATH MPLBACKEND=Agg venv/bin/python -m examples.NN_MPC --model models/<name>.pt
 env -u PYTHONPATH MPLBACKEND=Agg venv/bin/python -m benchmarks.plot_results benchmarks/results/main
 venv/bin/tensorboard --logdir logs
