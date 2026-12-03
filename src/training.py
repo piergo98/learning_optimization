@@ -755,6 +755,8 @@ if TORCH_AVAILABLE:
         early_stopping_min_delta: float = 1e-6,
         early_stopping_monitor: str = 'val_loss',
         gradient: str = 'analytic',
+        decrease_weight: float = 0.0,
+        decrease_margin: float = 0.0,
     ) -> Tuple[torch.Tensor, Dict]:
         """
         Train neural network using PyTorch GPU optimizers.
@@ -985,6 +987,10 @@ if TORCH_AVAILABLE:
                 controls_reshaped, deltas_batch = network.decode(output)
                 J_batch = clqr_cost(network.ocp, controls_reshaped, deltas_batch, X_batch, gradient=gradient)
                 loss = _loss_from_cost(network, J_batch, X_batch, loss_type)
+                if decrease_weight > 0:
+                    pen, _ = _decrease_penalty(network, X_batch, controls_reshaped, deltas_batch, J_batch,
+                                               decrease_margin, gradient)
+                    loss = loss + decrease_weight * pen
                 
                 # Backward pass
                 loss.backward()
@@ -1026,6 +1032,14 @@ if TORCH_AVAILABLE:
                     val_controls, val_deltas = network.decode(val_output)
                     J_val = network.ocp.cost(val_controls, val_deltas, X_val)
                     avg_val_loss = _loss_from_cost(network, J_val, X_val, loss_type).item()
+                    if decrease_weight > 0:
+                        # monitored loss = cost + penalty (early stopping / scheduler see both)
+                        pen_v, frac_v = _decrease_penalty(network, X_val, val_controls, val_deltas, J_val,
+                                                          decrease_margin, 'autograd')
+                        history.setdefault('val_cost', []).append(avg_val_loss)
+                        history.setdefault('val_penalty', []).append(pen_v.item())
+                        history.setdefault('val_violation_frac', []).append(frac_v)
+                        avg_val_loss = avg_val_loss + decrease_weight * pen_v.item()
                     history['val_loss'].append(avg_val_loss)
             
             # Compute Jacobian singular values if enabled
@@ -1208,6 +1222,32 @@ def _loss_from_cost(network, J, X, loss_type: str) -> torch.Tensor:
     raise ValueError("loss_type must be 'absolute' or 'relative'")
 
 
+def _decrease_penalty(network, X, u, d, J0, margin: float, gradient: str):
+    """Penalty for violating the one-step decrease W(x+) <= W(x) - l(x, u0, d0) (plan phase B, decisions.md).
+
+    x+ = F(x, u0, d0) (exact first interval). With K_term = 0 and the Lyapunov E, the shifted plan is
+    (u_1..u_{N-1}, 0), (d_1..d_{N-1}, d_0) and J(shifted; x+) = J0 - l exactly, so the condition reads
+    J(net(x+); x+) <= J(shifted; x+). Returns (mean relu(J1 - J_shift + margin J0) / (1/2 x'Ex), fraction of
+    samples with J1 > J_shift). Gradients flow through x+, the network at x+ and the shifted plan.
+    """
+    prob, ocp = network.problem, network.ocp
+    if not np.allclose(prob.K_term, 0):
+        raise NotImplementedError("decrease penalty implemented for K_term = 0 (Lyapunov terminal cost)")
+    X64 = X.to(torch.float64)
+    Phi, Gam = ocp.phase_matrices(d[:, :1])[:2]
+    x1 = (Phi[:, 0] @ X64[..., None] + Gam[:, 0] @ u[:, 0, :, None])[..., 0]
+    u_s = torch.cat([u[:, 1:], torch.zeros_like(u[:, :1])], dim=1)
+    d_s = torch.cat([d[:, 1:], d[:, :1]], dim=1)
+    J_shift = clqr_cost(ocp, u_s, d_s, x1, gradient=gradient)
+    out1, _ = network(x1.to(next(network.parameters()).dtype))
+    u1, d1 = network.decode(out1)
+    J1 = clqr_cost(ocp, u1, d1, x1, gradient=gradient)
+    E = torch.as_tensor(prob.E, dtype=torch.float64, device=X.device)
+    ref = 0.5 * torch.einsum('bi,ij,bj->b', X64, E, X64).clamp_min(1e-12)
+    viol = torch.relu(J1 - J_shift + margin * J0) / ref
+    return viol.mean(), float((J1 > J_shift).double().mean())
+
+
 def build_network(meta: Dict) -> "SwiLinNN":
     """Rebuild a SwiLinNN from the metadata saved next to a checkpoint (see train_pannocchia)."""
     # Old checkpoints have no 'terminal' key: they were trained on the Paper problem (CARE terminal cost).
@@ -1248,6 +1288,9 @@ def train_pannocchia(
     loss_type: str = 'absolute',
     lipschitz_gamma: Optional[float] = None,
     decoder: str = 'tanh',
+    decrease_weight: float = 0.0,
+    decrease_margin: float = 0.0,
+    init_from: Optional[str] = None,
 ):
     """Train a SwiLinNN on the Paper Sec. V-C problem (Pannocchia's system) with the analytic gradient.
 
@@ -1261,6 +1304,8 @@ def train_pannocchia(
     layer_sizes = [prob.n, *hidden, N * (prob.m + 1)]
     net = SwiLinNN(layer_sizes=layer_sizes, n_phases=N, activation=activation, problem=prob,
                    zero_u_at_origin=zero_u_at_origin, lipschitz_gamma=lipschitz_gamma, decoder=decoder)
+    if init_from is not None:          # fine-tuning: same architecture required
+        net.load_state_dict(torch.load(init_from, map_location='cpu'))
 
     lo = torch.tensor(prob.x0_box[0], dtype=torch.float32)
     hi = torch.tensor(prob.x0_box[1], dtype=torch.float32)
@@ -1277,7 +1322,8 @@ def train_pannocchia(
     meta = dict(problem=prob.name, N=N, T=prob.T, layer_sizes=layer_sizes, activation=activation,
                 decoder=('u=tanh box; delta=sigmoid+bisection box-simplex' if decoder == 'tanh' else
                          'u=clip box; delta=projection onto capped simplex') + ' (optimal_control.decode_schedule)',
-                decoder_kind=decoder,
+                decoder_kind=decoder, decrease_weight=decrease_weight, decrease_margin=decrease_margin,
+                init_from=None if init_from is None else os.path.basename(init_from),
                 delta_min=prob.delta_min, delta_max=prob.delta_max, terminal=prob.terminal, zero_u_at_origin=zero_u_at_origin, loss_type=loss_type, lipschitz_gamma=lipschitz_gamma, u_lb=prob.u_lb.tolist(),
                 u_ub=prob.u_ub.tolist(), x0_box=[b.tolist() for b in prob.x0_box], gradient=gradient,
                 n_epochs=n_epochs, samples_per_epoch=samples_per_epoch, batch_size=batch_size,
@@ -1291,6 +1337,7 @@ def train_pannocchia(
         tensorboard_logdir=logdir, save_history=True, early_stopping=True,
         early_stopping_patience=early_stopping_patience, early_stopping_min_delta=1e-6,
         gradient=gradient, loss_type=loss_type,
+        decrease_weight=decrease_weight, decrease_margin=decrease_margin,
     )
     meta['train_time_s'] = time.time() - t0
     meta['best_val_loss'] = float(min(history['val_loss']))
@@ -1357,10 +1404,15 @@ if __name__ == "__main__":
     ap.add_argument('--decoder', default='tanh', choices=['tanh', 'clip'])
     ap.add_argument('--lipschitz', type=float, default=None,
                     help='guaranteed Lipschitz bound gamma (sandwich layers, normalized state)')
+    ap.add_argument('--decrease-weight', type=float, default=0.0,
+                    help='weight of the one-step decrease penalty W(x+) <= W(x) - l (needs --terminal lyapunov)')
+    ap.add_argument('--decrease-margin', type=float, default=0.0, help='required margin, relative to W(x)')
+    ap.add_argument('--init-from', default=None, help='checkpoint to fine-tune (same architecture)')
     a = ap.parse_args()
     train_pannocchia(N=a.N, hidden=a.hidden, activation=a.activation, n_epochs=a.epochs,
                      samples_per_epoch=a.samples_per_epoch, batch_size=a.batch_size, learning_rate=a.lr,
                      gradient=a.gradient, seed=a.seed, tag=a.tag, early_stopping_patience=a.patience,
                      delta_min=a.delta_min, terminal=a.terminal, zero_u_at_origin=a.zero_u_at_origin,
                      loss_type=a.loss, lipschitz_gamma=a.lipschitz,
-                     decoder=a.decoder)
+                     decoder=a.decoder, decrease_weight=a.decrease_weight, decrease_margin=a.decrease_margin,
+                     init_from=a.init_from)

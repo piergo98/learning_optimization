@@ -238,8 +238,9 @@ class CLQRTorch:
 
     # ---------------------------------------------------------------- analytic gradient
     @torch.no_grad()
-    def cost_and_grad(self, u, delta, x0):
-        """Returns J (Bt,), dJ/du (Bt,N,m), dJ/ddelta (Bt,N) with the discrete adjoint."""
+    def cost_and_grad(self, u, delta, x0, with_x0: bool = False):
+        """Returns J (Bt,), dJ/du (Bt,N,m), dJ/ddelta (Bt,N) with the discrete adjoint
+        (and dJ/dx0 (Bt,n) = initial costate, if with_x0)."""
         u, delta, x0 = self._prep(u, delta, x0)
         J, (X, Phi, Gam, L, M, K) = self._forward(u, delta, x0)
         tt = self.tensors(u.device)
@@ -260,26 +261,31 @@ class CLQRTorch:
             p = (torch.einsum('bca,ba->bc', L[:, i], xi)
                  + torch.einsum('bca,ba->bc', M[:, i], ui)
                  + torch.einsum('bac,ba->bc', Phi[:, i], p))
+        if with_x0:
+            return J, gu, gd, p
         return J, gu, gd
 
 
 class _AnalyticCost(torch.autograd.Function):
-    """J computed exactly; backward returns the analytic (adjoint) gradient w.r.t. u and delta."""
+    """J computed exactly; backward returns the analytic (adjoint) gradient w.r.t. u, delta (and x0 if it
+    requires grad: the initial costate)."""
 
     @staticmethod
     def forward(ctx, u, delta, x0, ocp: CLQRTorch):
-        J, gu, gd = ocp.cost_and_grad(u.detach(), delta.detach(), x0.detach())
-        ctx.save_for_backward(gu, gd)
+        J, gu, gd, gx = ocp.cost_and_grad(u.detach(), delta.detach(), x0.detach(), with_x0=True)
+        ctx.save_for_backward(gu, gd, gx)
         ctx.u_shape, ctx.u_dtype, ctx.d_dtype = u.shape, u.dtype, delta.dtype
+        ctx.x_shape, ctx.x_dtype = x0.shape, x0.dtype
         return J
 
     @staticmethod
     def backward(ctx, gJ):
-        gu, gd = ctx.saved_tensors
+        gu, gd, gx = ctx.saved_tensors
         gJ = gJ.to(gu.dtype)
         grad_u = (gJ[:, None, None] * gu).reshape(ctx.u_shape).to(ctx.u_dtype)
         grad_d = (gJ[:, None] * gd).to(ctx.d_dtype)
-        return grad_u, grad_d, None, None
+        grad_x = (gJ[:, None] * gx).reshape(ctx.x_shape).to(ctx.x_dtype) if ctx.needs_input_grad[2] else None
+        return grad_u, grad_d, grad_x, None
 
 
 def clqr_cost(ocp: CLQRTorch, u, delta, x0, gradient: str = 'analytic') -> torch.Tensor:

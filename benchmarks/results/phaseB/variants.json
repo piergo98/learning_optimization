@@ -1,0 +1,198 @@
+{
+ "clip30_dec_w1": {
+  "meta": {
+   "zero_u_at_origin": true,
+   "loss_type": "relative",
+   "best_val_loss": 0.6280705754336361,
+   "epochs_run": 150
+  },
+  "gap_51": {
+   "mean": 0.09078383273799356,
+   "median": 0.07339250783452371,
+   "max": 0.39634591360802274
+  },
+  "gap_paper_x0": 0.02172659491991578,
+  "gap_near_origin": {
+   "mean": 1.8050464275018865,
+   "median": 1.5656114196146937,
+   "max": 4.322635036422031
+  },
+  "u_at_origin_max": 0.0,
+  "cost_at_origin": 0.0,
+  "closed_loop_filter": {
+   "cost_mean": 6.408322362075166,
+   "acceptance": 0.8522167487684729,
+   "accept_by_W": {
+    "[1,inf)": [
+     393,
+     0.40966921119592875
+    ],
+    "[0.1,1)": [
+     431,
+     0.03480278422273782
+    ],
+    "[0.01,0.1)": [
+     537,
+     0.3985102420856611
+    ],
+    "[0.001,0.01)": [
+     806,
+     0.9590570719602978
+    ],
+    "[0,0.001)": [
+     5344,
+     0.9801646706586826
+    ]
+   },
+   "decrease_violations": 0,
+   "steps": 7460,
+   "final_norm_max": 0.00014749113947739892
+  },
+  "closed_loop_alone": {
+   "cost_mean": 6.41011382516454,
+   "acceptance": 1.0,
+   "accept_by_W": null,
+   "decrease_violations": 1020,
+   "steps": 9047,
+   "final_norm_max": 0.00017004217909488936
+  }
+ },
+ "clip30_dec_w10": {
+  "meta": {
+   "zero_u_at_origin": true,
+   "loss_type": "relative",
+   "best_val_loss": 0.6310995541945137,
+   "epochs_run": 150
+  },
+  "gap_51": {
+   "mean": 0.2139750867187071,
+   "median": 0.15104197313875223,
+   "max": 1.1170969942366245
+  },
+  "gap_paper_x0": 0.2893831125417425,
+  "gap_near_origin": {
+   "mean": 2.608657536149971,
+   "median": 2.14049765738347,
+   "max": 5.701332181528738
+  },
+  "u_at_origin_max": 0.0,
+  "cost_at_origin": 0.0,
+  "closed_loop_filter": {
+   "cost_mean": 6.409684045776906,
+   "acceptance": 0.8775856222448287,
+   "accept_by_W": {
+    "[1,inf)": [
+     445,
+     0.5370786516853933
+    ],
+    "[0.1,1)": [
+     482,
+     0.11825726141078838
+    ],
+    "[0.01,0.1)": [
+     748,
+     0.8288770053475936
+    ],
+    "[0.001,0.01)": [
+     946,
+     0.9809725158562368
+    ],
+    "[0,0.001)": [
+     6226,
+     0.9508512688724703
+    ]
+   },
+   "decrease_violations": 0,
+   "steps": 8796,
+   "final_norm_max": 0.00012956851573199204
+  },
+  "closed_loop_alone": {
+   "cost_mean": 6.414729840380599,
+   "acceptance": 1.0,
+   "accept_by_W": null,
+   "decrease_violations": 2288,
+   "steps": 12970,
+   "final_norm_max": 0.00013421692771123625
+  }
+ },
+ "clip30_dec_w100": {
+  "meta": {
+   "zero_u_at_origin": true,
+   "loss_type": "relative",
+   "best_val_loss": 0.6327375618906781,
+   "epochs_run": 150
+  },
+  "gap_51": {
+   "mean": 0.9071841748404796,
+   "median": 0.7437052430096694,
+   "max": 3.8068627168655764
+  },
+  "gap_paper_x0": 0.5212699134002307,
+  "gap_near_origin": {
+   "mean": 6.2124569820374065,
+   "median": 6.4041739133348745,
+   "max": 12.711574119599923
+  },
+  "u_at_origin_max": 0.0,
+  "cost_at_origin": 0.0,
+  "closed_loop_filter": {
+   "cost_mean": 6.418528428848892,
+   "acceptance": 0.9436739918924685,
+   "accept_by_W": {
+    "[1,inf)": [
+     220,
+     0.9818181818181818
+    ],
+    "[0.1,1)": [
+     482,
+     0.5518672199170125
+    ],
+    "[0.01,0.1)": [
+     453,
+     0.9911699779249448
+    ],
+    "[0.001,0.01)": [
+     454,
+     1.0
+    ],
+    "[0,0.001)": [
+     3078,
+     0.9870045484080572
+    ]
+   },
+   "decrease_violations": 0,
+   "steps": 4636,
+   "final_norm_max": 0.00013266057794867687
+  },
+  "closed_loop_alone": {
+   "cost_mean": 6.418493120315375,
+   "acceptance": 1.0,
+   "accept_by_W": null,
+   "decrease_violations": 80,
+   "steps": 4558,
+   "final_norm_max": 0.00013917407733404153
+  }
+ },
+ "_near_origin_solver_status": [
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded",
+  "Solve_Succeeded"
+ ]
+}

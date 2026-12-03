@@ -521,3 +521,134 @@ Findings:
   open-loop gap (0.13 % vs 0.08 %) and 5 % vs 2.5 % near the origin. Single seed each.
 - Correction to CLAUDE.md: it said `models/*.pt` are tracked; since upstream 03ac68c `.gitignore` has `models/*`,
   so checkpoints are local only (fixed in CLAUDE.md). The redundant 1000-epoch checkpoints were deleted.
+
+## 2026-12-03 — Step 4 feasibility: the grid certificate with analytic constants is hopeless as written
+
+Network: clip decoder, γ = 30 (and 10). Constants computed as in the Working note Sec. 5 (eq. lipcl) but
+**per cell** (depending on the cell's max state norm r), using the rigorous input bound
+|u_j| ≤ min(1, γ‖x/s‖) (zero input at the origin + Lipschitz + clip non-expansive), trajectory bound
+‖x(t)‖ ≤ sup‖e^{At}‖ r + ∫‖e^{As}B‖ ū, costate bound, ∂J/∂u_j and ∂J/∂δ_j (Hamiltonian) bounds, and
+L_Δ = L_V(F(C))·L_F + L_V(C). (Throw-away script; the time integrals were by quadrature + 1 %, not yet
+rigorous — irrelevant given the outcome.)
+- Sampled decrease of V_θ: negative at all 16 000 samples (4 shells from ‖x/s‖∞ = 0.01 to 1); Δ/V median −0.19
+  to −0.38, worst −0.006 (γ = 30) / −0.013 (γ = 10).
+- Analytic L_Δ: 6e6 – 4e8 (γ = 30), 6e5 – 4e7 (γ = 10). Required cell half-widths 1e-11 – 1e-9 (box units)
+  → **10²⁴ – 10³⁰ cells**. Dominant loss: the duration term √N·H·γ (Hamiltonian bound × all 40 durations ×
+  global γ) and the composition L_V·L_F.
+- True (autograd, sampled) ‖∇Δ_θ‖ ≈ 0.15 ‖x‖ (max 0.38 ‖x‖): the analytic bound is 7–8 orders of magnitude
+  loose. With a bound as tight as the true gradient the grid would need ~3e3 cells (outer shell) and ~3e2 per
+  inner shell, i.e. feasible. The bottleneck is the tightness of certified bounds, not the number of points.
+- The Working note's remark "acceptable for n ≤ 4" holds only with near-tight certified local bounds, which it
+  does not provide.
+- Side observation: the terminal cost W(x) = ½xᵀEx also decreased along the network's first step at all
+  1000 sampled states (γ = 30).
+- **Second-order behaviour of Δ_θ (clip, γ = 30; 300 states per shell, random directions, sampled):**
+  R = Δ(x + h d) − Δ(x) − h ∇Δ(x)·d gives M = 2|R|/h² with median 0.15–0.17 (both shells, h from 0.1‖x‖ to
+  0.001‖x‖), 99th percentile ≤ 2.2, max 12.9 at the smallest step in the outer shell (growth as h shrinks =
+  a kink of the clip / projection, R ∝ h there). So Δ_θ is close to a quadratic form with small curvature:
+  a first-order Taylor bound with exact centre derivatives (autograd / adjoint) and a certified second-order
+  remainder only needs a remainder constant within ~100× of the truth to give ~1e4 cells per shell.
+
+## 2026-12-03 — Revised problem (δmin = 0.01, Lyapunov E) vs the Paper's problem (δmin = 1e-8, CARE E)
+
+Same 51 states, best successful solver plan of each benchmark run (`results/main` vs `results/working_note_step1`),
+all re-scored with `cost_numpy` (no new solves; local optima, not certified global):
+- Optimal cost, revised vs Paper: +0.0013 % mean, +0.0067 % max. Paper x0: 12.724280 vs 12.724577.
+- Cross-scoring: revised plan under the Paper cost is within 0.0039 % of the Paper optimum (mean 0.0005 %); the
+  Paper plan under the revised cost is within 0.014 % of the revised optimum (but 30/51 Paper plans are
+  infeasible for the revised problem: 1–13 durations below 0.01, smallest 5.4e-6).
+- 41/51 revised plans have durations at the minimum 0.01 (within 1e-6; IPOPT stays ~1e-8 inside the bound),
+  up to 6 per plan: the δmin constraint is active.
+- The plans themselves differ much more than the costs: ‖u_rev − u_Paper‖ median 0.65 (‖u‖ ≈ 3.3), durations
+  median 0.76 — the same flatness of the cost seen in step 3 (many near-equivalent plans).
+- The terminal cost is ~0.0007 % of J at T = 10 (state has decayed), so the choice CARE vs Lyapunov E is
+  irrelevant for the cost; it matters only for the stability proof (terminal condition).
+
+## 2026-12-03 — Decision: drop the deterministic grid certificate (Theorem 2); go for probabilistic guarantees
+
+Decided with the user after the step-4 feasibility study and the scaling discussion: the grid certificate is
+exponential in the state dimension (and, with analytic constants, 10⁷× too loose already for n = 3), so it is not
+pursued. New direction: (i) deterministic stability online via the filter (Theorem 1, any candidate);
+(ii) probabilistic (scenario / statistical-validation) guarantees for the network used alone, with sample count
+independent of the state dimension; (iii) training that makes the network satisfy the decrease condition
+(Working note Algorithm 1 idea, without the grid). The Lipschitz-bounded network loses its theoretical role
+(it served Theorem 2); it is kept as an option and judged on data. Plan in the next entries.
+
+## 2026-12-03 — Phase A: statistical validation of the network alone (`src/stat_validation.py`)
+
+K = 15 000 initial states i.i.d. uniform in the box (seed 20261203, not used in training), network alone, until
+½xᵀEx ≤ α_s = 1e-6 (then u = 0) or 60 s. Per trajectory: strong (W_{k+1} ≤ W_k − ℓ_k every step), weak
+(W_{k+1} < W_k), cap (W_k ≤ ½x_kᵀEx_k), reach (X_s reached). ε = Clopper-Pearson upper bound on the failure
+probability under the uniform distribution, confidence 1 − β. Tests: `tests/test_stat_validation.py` (zero-input
+policy passes with exact cost accounting; random plans fail; ε formula). Results in
+`benchmarks/results/stat_validation/`.
+
+| Network | weak | cap | reach | strong | strong: violating steps (median) | worst violation / W_k (median, max) | W at worst / W_0 (median) | closed-loop cost − W_0 (median, max) |
+|---|---|---|---|---|---|---|---|---|
+| unbounded tanh (zero_rel) | 15000/15000 | 15000/15000 | 15000/15000 | 0/15000 | 90 % | 0.35 %, 1.6 % | 4e-5 | +0.05 %, +2.4 % |
+| clip γ = 30 | 15000/15000 | 15000/15000 | 15000/15000 | 1/15000 | 13 % | 0.33 %, 1.9 % | 0.09 | +0.08 %, +0.9 % |
+
+- Already obtained (both networks): with confidence 1 − 1e-6, the fraction of initial states in the box whose
+  network-alone closed loop fails "cost decreasing at every step, never above the zero-input cost, X_s reached
+  within 60 s" is at most ε = 9.2e-4. Statistical, for the uniform distribution on the box; a strictly
+  decreasing W without a rate is not by itself a proof of asymptotic stability, "reach" is checked separately.
+- The strong condition (which would give exponential stability and closed-loop cost ≤ W_0) fails on
+  essentially every trajectory, by small amounts (median worst 0.3 % of W_k). For the unbounded network the
+  violations sit very close to the origin (W/W_0 ~ 4e-5), for clip γ = 30 earlier (W/W_0 ~ 0.09) but on fewer steps.
+- Realized closed-loop cost exceeds the network's own prediction W_0 by 0.05–0.08 % (median), up to 2.4 %.
+- **Filter and terminal feasibility (clarified 2026-12-03).** Theorem 1 needs every applied plan to be feasible,
+  including the terminal constraint x_N ∈ X_f. The shifted plan inherits it from the previous plan (X_f
+  invariant under u = Kx); a network plan does not, so in general the filter must check feasibility (node
+  constraints + x_N ∈ X_f) before comparing costs. `src/closed_loop.py` checks the cost only. This is valid
+  for the Working-note Pannocchia problem because the terminal set (α = 4006) contains every state reachable
+  from the box with any |u| ≤ 1 and any durations (rigorous bound 486, step 1.2): every plan is feasible.
+  **To do in step 5 / cart-pole:** add the feasibility check to the filter (and to the statistical validation).
+
+## 2026-12-03 — Step 5 design (agreed in discussion, not implemented yet)
+
+State constraints: durations from the network (projection onto the capped simplex, as now); inputs mapped into the
+convex slice {u : |u| ≤ 1, node-state limits, terminal set} for those durations by a **gauge map** (Tabas & Zhang
+2022 style) centred at an interior plan c (zero input with the network's durations on Pannocchia). Preferred over
+the radial correction (no aliasing: bijection latent box → slice) and over projection (no online optimization,
+no aliasing). Training stays end to end, so u and δ are still optimized jointly (δ gets gradient through the
+slice). Online: stability filter with feasibility check (deterministic stability + fallback where c is not
+strictly feasible). Baseline to compare: penalties + feasibility check only. Caveats: boundary points need a
+saturated latent (‖z‖∞ = 1); c must be strictly interior; the gauge distorts already-feasible outputs.
+Gauge details (discussion 2026-12-03): for linear limits the gauge of the slice in a direction is a closed-form
+max of ratios over the constraints (ellipsoidal terminal set: closed-form root) → piecewise smooth, a.e.
+differentiable, same cost as the radial correction. For fixed δ it is a homeomorphism latent box → slice, so any
+continuous feasible policy can be written as gauge ∘ continuous latent policy: no loss of approximation power
+(the radial correction instead maps whole half-lines to one boundary point: aliasing). Boundary plans (u = ±1,
+active state limits) need ‖z‖∞ = 1 exactly: the latent is clipped (tanh would need infinite raw values), so the
+mild clip aliasing stays, as today. The gauge includes |u| ≤ 1 in the slice, so it replaces the current input clip.
+Distortion is large when c is near the boundary of the slice (training may be harder there).
+
+## 2026-12-03 — Phase B: training for the decrease condition, and the relaxed condition
+
+Fine-tuning of clip γ = 30 (`--decrease-weight μ --decrease-margin 1e-3 --init-from ... --lr 3e-4`, 150 epochs;
+penalty = mean relu(J(net(x⁺); x⁺) − J(shifted; x⁺) + 1e-3·J₀) / (½x₀ᵀEx₀); validation/early stopping on cost +
+penalty; analytic gradients incl. the new dJ/dx₀ = initial costate, tested against autograd). Models
+`clip30_dec_w{1,10,100}`. Validation measure added: per trajectory α_min = min_k (W_k − W_{k+1})/ℓ_k;
+the relaxed condition W_{k+1} ≤ W_k − αℓ_k (Lincoln–Rantzer / Grüne–Rantzer relaxed dynamic programming) gives
+exponential stability (with the cap) and closed-loop cost ≤ W₀/α. 15 000 fresh uniform states each,
+`benchmarks/results/stat_validation/`; open-loop gaps from `benchmarks/results/phaseB/`.
+
+| Network | gap 51 states mean / max | near origin mean | α_min over 15 000 (min / 1 % / median) | largest α passed by all 15 000 | realized cost − W₀ (median / max) |
+|---|---|---|---|---|---|
+| unbounded tanh | 0.068 / 0.32 % | 1.9 % | 0.929 / 0.943 / 0.969 | 0.9 | +0.05 / +2.4 % |
+| clip γ 30 | 0.084 / 0.70 % | 2.5 % | 0.934 / 0.948 / 0.976 | 0.9 | +0.08 / +0.9 % |
+| clip γ 30, μ = 1 | 0.091 / 0.40 % | 1.8 % | 0.953 / 0.961 / 0.982 | **0.95** | −0.006 / +0.35 % |
+| clip γ 30, μ = 10 | 0.21 / 1.1 % | 2.6 % | 0.555 / 0.605 / 0.869 | 0.5 | −0.06 / +0.8 % |
+| clip γ 30, μ = 100 | 0.91 / 3.8 % | 6.2 % | 0.989 / 0.992 / 0.998 | 0.95 (0.99: 17 failures) | −0.57 / −0.08 % |
+
+All five: weak, cap and reach pass on 15 000/15 000 (ε = 9.2e-4 at β = 1e-6).
+Findings:
+- **Even without penalty training the networks satisfy the relaxed condition with α = 0.9 on every sampled
+  trajectory**: with confidence 1 − 1e-6, at most 0.092 % of initial states (uniform on the box) fail
+  "W_{k+1} ≤ W_k − 0.9 ℓ_k at every step outside X_s, cost ≤ zero-input cost, X_s reached in 60 s". This gives
+  exponential stability and realized cost ≤ W₀/0.9 for the network alone (statistically).
+- μ = 1 is the best trade-off: α = 0.95 on all samples with accuracy unchanged (0.091 % mean gap; near origin
+  even better, 1.8 % vs 2.5 %).
+- μ = 100 reaches α ≈ 0.99 but costs 10× in accuracy. μ = 10 is anomalous (α_min 0.55, worse than no penalty):
+  not explained; single run (possibly the early-stopping choice on cost + penalty); to be re-run with another seed
+  before drawing conclusions.

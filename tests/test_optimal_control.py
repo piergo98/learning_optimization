@@ -82,6 +82,23 @@ def test_analytic_gradient_matches_autograd(N):
     assert rel(gd, da.grad) < 1e-9
 
 
+@pytest.mark.parametrize("terminal", ["care", "lyapunov"])
+def test_analytic_gradient_wrt_x0(terminal):
+    """dJ/dx0 (initial costate) against autograd, and through clqr_cost when x0 requires grad."""
+    prob = pannocchia_problem(N=40, delta_min=0.01, terminal=terminal)
+    ocp = CLQRTorch(prob)
+    u, delta = random_schedule(prob, 6, seed=4)
+    x0 = torch.tensor(np.random.default_rng(4).uniform(-5, 5, (6, 3)))
+    xa = x0.clone().requires_grad_()
+    ocp.cost(u, delta, xa).sum().backward()
+    _, _, _, gx = ocp.cost_and_grad(u, delta, x0, with_x0=True)
+    assert ((gx - xa.grad).norm() / xa.grad.norm()).item() < 1e-9
+    xb = x0.clone().requires_grad_()
+    w = torch.randn(6, dtype=torch.float64)
+    (clqr_cost(ocp, u, delta, xb) * w).sum().backward()
+    assert torch.allclose(xb.grad, w[:, None] * xa.grad.new_tensor(gx), rtol=1e-9)
+
+
 def test_analytic_gradient_matches_finite_differences():
     prob = pannocchia_problem(N=10, delta_max=5.0)
     ocp = CLQRTorch(prob)
