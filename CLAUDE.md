@@ -36,6 +36,8 @@ using the **analytic gradient** of the exact cost, and compare it with the Paper
 - Training is unsupervised: loss = mean J(x0, decode(NN(x0))) over x0 sampled from `problem.x0_box`.
 - The network output is mapped to a feasible schedule by `decode_schedule`: `u = tanh` box,
   `δ = δmin + (δmax−δmin)·sigmoid(b+ν)` with ν found by bisection so that Σδ = T (Report Eq. 6, implicit Jacobian Eq. 10).
+  Option `decoder='clip'` (`--decoder clip`, Working note Sec. 4): `u = clip`, δ = projection onto the capped
+  simplex. Preferred with the Lipschitz bound (decisions.md, step 3).
 
 ## Layout
 
@@ -44,6 +46,7 @@ using the **analytic gradient** of the exact cost, and compare it with the Paper
 | `src/optimal_control.py` | **Core.** `CLQRProblem`, `pannocchia_problem`, `CLQRTorch` (batched exact cost, `cost_and_grad` = analytic adjoint gradient), `clqr_cost(..., gradient='analytic'|'autograd')`, `decode_schedule`, and independent NumPy references `cost_numpy`/`rollout_numpy`. |
 | `src/training.py` | `SwiLinNN` (holds `.problem`, `.ocp`; `.decode()`, `.policy()`), `train_neural_network(..., gradient=)`, `train_pannocchia` (`python -m src.training`), `load_trained`. Legacy `evaluate_cost_functional[_batch]` (bug fixed) and `evaluate_gradient_batch` (now delegates to the adjoint). |
 | `src/terminal.py` | Working note Sec. 3: stage matrix, terminal condition check, decrease rate c, terminal-set level, rigorous reachable-set bound. `python -m src.terminal`. |
+| `src/lipschitz.py` | Working note Sec. 4: Lipschitz-bounded (sandwich) MLP; `SwiLinNN(lipschitz_gamma=γ)`, CLI `--lipschitz`. Bound on the raw output w.r.t. the state divided by the box half-widths. |
 | `src/closed_loop.py` | Working note Sec. 3/5: receding-horizon closed loop with variable sampling and the stability filter (shifted plan / zero-input fallback); logs W_k, ℓ_k. |
 | `src/ocslc_baseline.py` | `OCSLCSolver`: the Paper's solver set up as in `OCSLC/examples/stable_sys_benchmark.py`, with offline/online timing. `ms` = built once (x0 is a parameter); `ss` = rebuilt per x0. |
 | `src/validation.py` | `ModelValidator`: NN vs OCSLC at one x0, constraint check, comparison plot. |
@@ -51,6 +54,8 @@ using the **analytic gradient** of the exact cost, and compare it with the Paper
 | `src/switched_linear_torch.py` | Legacy `SwiLin` (float32, Taylor expm). Still used for `model.sys.A/B` and by old notebooks. Not used for training. |
 | `benchmarks/benchmark_nn_vs_ocslc.py` | NN vs OCSLC benchmark (cost + time). Results in `benchmarks/results/<run>/`. |
 | `benchmarks/closed_loop_benchmark.py` | Closed loop: network ± filter, uncontrolled, solver-based (subset). Needs a `terminal='lyapunov'` model. |
+| `benchmarks/variant_eval.py` | Network variants on the Working-note problem: open-loop gap (51 states + 20 near the origin) and closed loop with/without filter. Use `--out` (default overwrites `working_note_variants`). |
+| `benchmarks/step3_checks.py` | Solver-based checks: network vs fallback error along the closed loop (A); steepness of solver plans along lines (B). |
 | `benchmarks/plot_results.py` | Plots for a benchmark run → `benchmarks/results/<run>/plots/`. |
 | `benchmarks/architecture_sweep.py` | Network-size study (depth × width × activation), reuses the solver costs of `results/main`. |
 | `examples/NN_MPC.py` | Closed-loop MPC with a trained checkpoint (`--model`). |
@@ -74,6 +79,26 @@ env -u PYTHONPATH MPLBACKEND=Agg venv/bin/python -m benchmarks.plot_results benc
 venv/bin/tensorboard --logdir logs
 ```
 
+## Memory safety (non-negotiable: the PC froze on 2026-12-03)
+
+The machine has 31 GB RAM, only 2 GB swap, an 8 GB laptop GPU, and other things running (ROS, containerd,
+desktop). On 2026-12-03 at 11:31 it froze and had to be rebooted right after three trainings were launched in
+parallel; the kernel log just stops (no out-of-memory-killer entry), so the system thrashed before anything was
+killed. Cause not pinned down (one Lipschitz training measured afterwards: ~1.2 GB RAM, 545 MB GPU, flat).
+So, from now on:
+
+- **Every heavy command runs under a hard memory cap**, so it is killed instead of freezing the PC:
+  `systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 env -u PYTHONPATH venv/bin/python ...`
+  (trainings, benchmarks, closed-loop runs, solver batches, the full pytest suite). Raise the cap only after
+  measuring the peak (`/usr/bin/time -v` → "Maximum resident set size").
+- **Check `free -g` before launching**, and keep at least ~12 GB available after the new jobs' caps are summed.
+- **At most 3 heavy jobs in parallel**, and never start new ones while an earlier batch is still running
+  (`pgrep -af "src.training|benchmarks"` first). Measure one job with a few epochs before launching a batch.
+- Avoid building huge tensors at once (e.g. Jacobians over a whole grid, `vmap` over thousands of points,
+  certificate grids): chunk them, and estimate size (count × bytes) before running.
+- When a job is killed by the cap, report it as such (with the measured peak) and reduce batch size or
+  parallelism; don't simply raise the cap.
+
 ## Gotchas
 
 - **One cost, one decoder.** Training, validation, simulator and benchmark all go through
@@ -90,7 +115,9 @@ venv/bin/tensorboard --logdir logs
 - Headless: `MPLBACKEND=Agg`. Figures go to `images/` (git-ignored).
 - Removed on 2026-12-02 (recoverable from git history): `experiments/`, old docs describing the deleted
   `optimizers/` package, broken examples, the wrong analytic-gradient notebook, old checkpoints.
-- `.gitignore` excludes `logs/`, `images/`, figures, `*.mat`. `models/*.pt` **are** tracked.
+- `.gitignore` excludes `logs/`, `images/`, figures, `*.mat`, **`models/*`** (upstream 03ac68c: checkpoints are
+  local only; their `.json` + `decisions.md` record how to retrain) and `**/results/` (result files we keep are
+  added with `git add -f`).
 
 ## Conventions
 

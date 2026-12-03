@@ -94,6 +94,8 @@ if TORCH_AVAILABLE:
             nonnegative_weights: Optional[List[int]] = None,
             problem: Optional[CLQRProblem] = None,
             zero_u_at_origin: bool = False,
+            lipschitz_gamma: Optional[float] = None,
+            decoder: str = 'tanh',
         ):
             super(SwiLinNN, self).__init__()
             
@@ -112,13 +114,25 @@ if TORCH_AVAILABLE:
             # If True, the input logits are f(x) - f(0): with a symmetric input box, u(0) = tanh(0) = 0 exactly,
             # so the plan at the origin is u = 0 (an equilibrium). Duration logits are left free.
             self.zero_u_at_origin = zero_u_at_origin
+            self.decoder = decoder
             if zero_u_at_origin and not np.allclose(self.problem.u_lb, -self.problem.u_ub):
                 raise ValueError("zero_u_at_origin needs a symmetric input box")
 
-            # Build layers
+            # Build layers. With lipschitz_gamma the network is a sandwich MLP (src/lipschitz.py) with
+            # ||out(x_a) - out(x_b)||_2 <= gamma ||(x_a - x_b) / s||_2, s = half-widths of problem.x0_box.
+            self.lipschitz_gamma = lipschitz_gamma
             self.layers = nn.ModuleList()
-            for i in range(len(layer_sizes) - 1):
-                self.layers.append(nn.Linear(layer_sizes[i], layer_sizes[i + 1]))
+            self.lip = None
+            if lipschitz_gamma is not None:
+                from src.lipschitz import LipschitzMLP
+                if activation not in ('tanh', 'relu'):
+                    raise ValueError("Lipschitz network needs an activation slope-restricted in [0, 1]")
+                lo, hi = self.problem.x0_box
+                self.lip = LipschitzMLP(layer_sizes[0], layer_sizes[1:-1], layer_sizes[-1], lipschitz_gamma,
+                                        torch.as_tensor((hi - lo) / 2, dtype=torch.float32), activation)
+            else:
+                for i in range(len(layer_sizes) - 1):
+                    self.layers.append(nn.Linear(layer_sizes[i], layer_sizes[i + 1]))
             
             # Apply non-negative weight constraints to specified layers
             if nonnegative_weights is not None:
@@ -170,6 +184,8 @@ if TORCH_AVAILABLE:
             return out, acts
 
         def _forward_raw(self, x):
+            if self.lip is not None:
+                return self.lip(x), []
             acts = []
             for i, layer in enumerate(self.layers):
                 x = layer(x)
@@ -202,7 +218,7 @@ if TORCH_AVAILABLE:
         
         def decode(self, output: torch.Tensor):
             """Raw network output -> feasible (u (B,N,m), delta (B,N)), float64. See optimal_control.decode_schedule."""
-            return decode_schedule(output, self.problem)
+            return decode_schedule(output, self.problem, kind=self.decoder)
 
         def policy(self, x0: torch.Tensor):
             """x0 (B,n) -> (u, delta) feasible schedule."""
@@ -1198,7 +1214,8 @@ def build_network(meta: Dict) -> "SwiLinNN":
     prob = pannocchia_problem(meta['N'], delta_max=meta.get('delta_max'),
                               delta_min=meta.get('delta_min', 1e-8), terminal=meta.get('terminal', 'care'))
     return SwiLinNN(layer_sizes=meta['layer_sizes'], n_phases=meta['N'], activation=meta['activation'],
-                    problem=prob, zero_u_at_origin=meta.get('zero_u_at_origin', False))
+                    problem=prob, zero_u_at_origin=meta.get('zero_u_at_origin', False),
+                    lipschitz_gamma=meta.get('lipschitz_gamma'), decoder=meta.get('decoder_kind', 'tanh'))
 
 
 def load_trained(path: str, device: str = 'cpu') -> Tuple["SwiLinNN", Dict]:
@@ -1229,6 +1246,8 @@ def train_pannocchia(
     terminal: str = 'care',
     zero_u_at_origin: bool = False,
     loss_type: str = 'absolute',
+    lipschitz_gamma: Optional[float] = None,
+    decoder: str = 'tanh',
 ):
     """Train a SwiLinNN on the Paper Sec. V-C problem (Pannocchia's system) with the analytic gradient.
 
@@ -1241,7 +1260,7 @@ def train_pannocchia(
     prob = pannocchia_problem(N, delta_min=delta_min, terminal=terminal)
     layer_sizes = [prob.n, *hidden, N * (prob.m + 1)]
     net = SwiLinNN(layer_sizes=layer_sizes, n_phases=N, activation=activation, problem=prob,
-                   zero_u_at_origin=zero_u_at_origin)
+                   zero_u_at_origin=zero_u_at_origin, lipschitz_gamma=lipschitz_gamma, decoder=decoder)
 
     lo = torch.tensor(prob.x0_box[0], dtype=torch.float32)
     hi = torch.tensor(prob.x0_box[1], dtype=torch.float32)
@@ -1256,8 +1275,10 @@ def train_pannocchia(
     model_path = os.path.join(root, 'models', name + '.pt')
     logdir = os.path.join(root, 'logs', name)
     meta = dict(problem=prob.name, N=N, T=prob.T, layer_sizes=layer_sizes, activation=activation,
-                decoder='u=tanh box; delta=sigmoid+bisection box-simplex (optimal_control.decode_schedule)',
-                delta_min=prob.delta_min, delta_max=prob.delta_max, terminal=prob.terminal, zero_u_at_origin=zero_u_at_origin, loss_type=loss_type, u_lb=prob.u_lb.tolist(),
+                decoder=('u=tanh box; delta=sigmoid+bisection box-simplex' if decoder == 'tanh' else
+                         'u=clip box; delta=projection onto capped simplex') + ' (optimal_control.decode_schedule)',
+                decoder_kind=decoder,
+                delta_min=prob.delta_min, delta_max=prob.delta_max, terminal=prob.terminal, zero_u_at_origin=zero_u_at_origin, loss_type=loss_type, lipschitz_gamma=lipschitz_gamma, u_lb=prob.u_lb.tolist(),
                 u_ub=prob.u_ub.tolist(), x0_box=[b.tolist() for b in prob.x0_box], gradient=gradient,
                 n_epochs=n_epochs, samples_per_epoch=samples_per_epoch, batch_size=batch_size,
                 learning_rate=learning_rate, weight_decay=weight_decay, seed=seed, created=date)
@@ -1333,9 +1354,13 @@ if __name__ == "__main__":
     ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov'])
     ap.add_argument('--zero-u-at-origin', action='store_true', help='input logits f(x) - f(0)')
     ap.add_argument('--loss', default='absolute', choices=['absolute', 'relative'])
+    ap.add_argument('--decoder', default='tanh', choices=['tanh', 'clip'])
+    ap.add_argument('--lipschitz', type=float, default=None,
+                    help='guaranteed Lipschitz bound gamma (sandwich layers, normalized state)')
     a = ap.parse_args()
     train_pannocchia(N=a.N, hidden=a.hidden, activation=a.activation, n_epochs=a.epochs,
                      samples_per_epoch=a.samples_per_epoch, batch_size=a.batch_size, learning_rate=a.lr,
                      gradient=a.gradient, seed=a.seed, tag=a.tag, early_stopping_patience=a.patience,
                      delta_min=a.delta_min, terminal=a.terminal, zero_u_at_origin=a.zero_u_at_origin,
-                     loss_type=a.loss)
+                     loss_type=a.loss, lipschitz_gamma=a.lipschitz,
+                     decoder=a.decoder)

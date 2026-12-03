@@ -330,15 +330,68 @@ class _BoxSimplexSigmoid(torch.autograd.Function):
         return gb.to(ctx.b_dtype), None, None, None, None
 
 
-def decode_schedule(logits: torch.Tensor, prob: CLQRProblem, iters: int = 100):
-    """logits (Bt, N*m + N) -> u (Bt, N, m) float64 in [u_lb, u_ub], delta (Bt, N) float64 in the box/simplex."""
+class _CappedSimplexProjection(torch.autograd.Function):
+    """delta = Euclidean projection of b onto {lo <= delta_i <= hi, sum delta = T}:  delta_i = clip(b_i - nu, lo, hi),
+    nu by bisection (the sum is non-increasing in nu). 1-Lipschitz in l2 (projection onto a convex set).
+    Backward (implicit, a.e.): with F = free components (lo < delta_i < hi),
+        D_b delta = diag(1_F) - 1_F 1_F' / |F|,   i.e.  g_b = 1_F (g - mean_F g);  clipped components get 0.
+    """
+
+    @staticmethod
+    def forward(ctx, b, lo: float, hi: float, T: float, iters: int):
+        b64 = b.detach().to(torch.float64)
+        nu_lo = b64.min(-1, keepdim=True).values - hi - 1.0      # every component at hi: sum = N hi >= T
+        nu_hi = b64.max(-1, keepdim=True).values - lo + 1.0      # every component at lo: sum = N lo <= T
+        for _ in range(iters):
+            nu = 0.5 * (nu_lo + nu_hi)
+            tot = (b64 - nu).clamp(lo, hi).sum(-1, keepdim=True)
+            too_big = tot > T
+            nu_lo = torch.where(too_big, nu, nu_lo)
+            nu_hi = torch.where(too_big, nu_hi, nu)
+        nu = 0.5 * (nu_lo + nu_hi)
+        y = b64 - nu
+        free = ((y > lo) & (y < hi)).to(torch.float64)
+        # exact on the free set: shift so that the sum is T to machine precision
+        nF = free.sum(-1, keepdim=True)
+        y = y + free * (T - y.clamp(lo, hi).sum(-1, keepdim=True)) / nF.clamp_min(1.0)
+        delta = torch.where(free.bool(), y, y.clamp(lo, hi))
+        ctx.save_for_backward(free)
+        ctx.b_dtype = b.dtype
+        return delta
+
+    @staticmethod
+    def backward(ctx, g):
+        (free,) = ctx.saved_tensors
+        g = g.to(free.dtype) * free
+        gb = g - free * g.sum(-1, keepdim=True) / free.sum(-1, keepdim=True).clamp_min(1.0)
+        return gb.to(ctx.b_dtype), None, None, None, None
+
+
+DECODERS = ('tanh', 'clip')
+
+
+def decode_schedule(logits: torch.Tensor, prob: CLQRProblem, iters: int = 100, kind: str = 'tanh'):
+    """logits (Bt, N*m + N) -> u (Bt, N, m) float64 in [u_lb, u_ub], delta (Bt, N) float64 in the box/simplex.
+
+    kind='tanh' (default, Report Eq. 6): u = tanh box, delta = sigmoid + bisection.
+    kind='clip' (Working note Sec. 4, projection layer): u = clip(a, u_lb, u_ub), delta = projection onto the
+    capped simplex. Both maps are 1-Lipschitz in l2, and with clip the raw output IS the plan wherever no bound is
+    active, so a Lipschitz bound on the raw output is (almost) a bound on the plan. Price: zero gradient for
+    components at their bounds.
+    """
+    if kind not in DECODERS:
+        raise ValueError(f"decoder kind must be one of {DECODERS}")
     Bt, N, m = logits.shape[0], prob.N, prob.m
     a = logits[:, :N * m].to(torch.float64).reshape(Bt, N, m)
     b = logits[:, N * m:]
     lb = torch.as_tensor(prob.u_lb, dtype=torch.float64, device=logits.device)
     ub = torch.as_tensor(prob.u_ub, dtype=torch.float64, device=logits.device)
-    u = 0.5 * (ub + lb) + 0.5 * (ub - lb) * torch.tanh(a)
-    delta = _BoxSimplexSigmoid.apply(b, prob.delta_min, prob.delta_max, prob.T, iters)
+    if kind == 'tanh':
+        u = 0.5 * (ub + lb) + 0.5 * (ub - lb) * torch.tanh(a)
+        delta = _BoxSimplexSigmoid.apply(b, prob.delta_min, prob.delta_max, prob.T, iters)
+    else:
+        u = torch.maximum(torch.minimum(a, ub), lb)
+        delta = _CappedSimplexProjection.apply(b, prob.delta_min, prob.delta_max, prob.T, iters)
     return u, delta
 
 

@@ -398,3 +398,126 @@ Findings:
   program with box bounds (40 variables) — to close the 0.05 % gap cheaply and raise acceptance.
 - Recommendation for step 3: use zero_u_at_origin + relative loss. (Single seed; differences between the
   last two variants far from the origin are within noise.)
+- **Decision (2026-12-03):** the input re-optimization idea is discarded: we do not separate the optimization of
+  durations and inputs, and the filter-acceptance issue is an intermediate step; the goal is step 3. Step 3 uses
+  zero_u_at_origin + relative loss.
+
+## 2026-12-03 — PC freeze while launching step 3 trainings; memory-safety rules
+
+At 11:31 three trainings of the Lipschitz-bounded network (step 3, bounds γ = 10, 30, 100; tanh 3×256,
+zero_u_at_origin + relative loss) were launched in parallel and the PC froze (hard reboot). Their logs are
+empty; the system log stops at 11:31:08 with no out-of-memory-killer entry. The exact launch command was lost.
+Measured after the reboot, under a cap: one such training uses ~1.2 GB RAM (1.6 GB RSS) and 545 MB GPU, flat
+over 40 epochs; `tests/test_lipschitz.py` peaks at 1.1 GB. So the three runs alone (~5 GB) do not explain a
+31 GB saturation: **cause not determined.** Rules added to CLAUDE.md ("Memory safety"): hard per-job cap with
+`systemd-run --user --scope -p MemoryMax=… -p MemorySwapMax=0`, check free memory first, ≤ 3 heavy jobs.
+
+## 2026-12-03 — Step 3: Lipschitz-bounded networks (sandwich layers, `src/lipschitz.py`)
+
+`SwiLinNN(lipschitz_gamma=γ)` / `--lipschitz γ`: sandwich MLP (Wang & Manchester 2023), bound
+‖f(x_a) − f(x_b)‖₂ ≤ γ ‖(x_a − x_b)/s‖₂ on the **raw network output** (before the decoder), s = box half-widths;
+guaranteed by construction for any parameters (tests in `tests/test_lipschitz.py` only falsify it).
+Runs: tanh 3×256, zero_u_at_origin + relative loss, 300 epochs, seed 0, γ ∈ {10, 30, 100}, three in parallel
+under a 4 GB cap each (1034 s each; whole-PC peak 6.7 GB). Evaluation: `benchmarks/variant_eval.py` → `benchmarks/results/working_note_lipschitz/variants.json` (same states
+as the previous entry). Sampled slope = spectral norm of the Jacobian of the raw output w.r.t. the normalized
+state at 2000 uniform states (sampled, not certified).
+
+| Network | sampled slope median / max | gap 51 states mean / max % | gap near origin mean / max % | filter accepts | network alone: decrease violated, ‖x(20)‖ |
+|---|---|---|---|---|---|
+| unbounded (zero_rel) | 24.5 / 64.3 | 0.068 / 0.32 | 1.9 / 5.9 | 7.1 % | 48 % (6407/13284), 6e-6 |
+| γ = 10 | 8.7 / 9.2 | 0.69 / 3.3 | 8.3 / 15.8 | 29.2 % | 85 % (5231/6163), 1.4e-3 |
+| γ = 30 | 18.6 / 22.8 | 0.116 / 0.61 | 6.3 / 31.1 | 23.8 % | 13 % (1127/8483), 3.5e-6 |
+| γ = 100 | 28.9 / 38.1 | 0.087 / 0.74 | 5.7 / 24.7 | 9.6 % | 19 % (1955/10357), 2.5e-6 |
+
+Closed-loop cost with filter: 6.4089 / 6.4303 / 6.4110 / 6.4096.
+Findings:
+- The unbounded network is steeper than the report's suggested γ ≈ 10 (sampled max 64 on the raw output), so
+  γ = 10 is active (slopes pinned near 9) and costs 10× in open-loop gap (0.07 % → 0.69 %).
+- γ = 30 is close to unbounded far from the origin (0.12 %) and has the fewest decrease violations alone (13 %).
+- **Near the origin all bounded networks are worse (5.7–8.3 % vs 1.9 %), even γ = 100 whose bound is never
+  reached (max 38).** So the loss there comes from the parameterization / training (300 epochs, same lr), not only
+  from the bound. One seed each; not yet separated.
+- Filter acceptance rises (7 % → 24–29 %) with γ = 10, 30; reason not analyzed (smoother plans closer to the
+  shifted one is a guess, not checked).
+
+### 2026-12-03 — Follow-ups on step 3 (in progress)
+
+- Longer training running: unbounded, γ = 30, γ = 100, 1000 epochs, patience 300 (tags `*_e1000`), to tell
+  whether the near-origin loss of the bounded networks is a training-length effect.
+- **Filter acceptance (closed loop with filter, 51 states, 20 s; analysis script was throw-away):**
+  - 60–70 % of closed-loop steps are at W < 1e-3, i.e. near the origin, where the networks' error is 2–8 %
+    while the fallback (shifted earlier plan, built when far from the origin) is close to optimal. Acceptance
+    therefore measures mostly near-origin behaviour, and it is **not** an accuracy measure: γ = 10 has the highest
+    acceptance (29 %) and the worst closed-loop cost (6.4303 vs 6.4089).
+  - Across networks acceptance follows the length of the proposed first interval: median δ0 = 0.074 / 0.100 /
+    0.120 / 0.164 s (unbounded / γ 100 / 30 / 10) vs acceptance 7 / 10 / 24 / 29 %. Within each network δ0 is
+    almost constant (≥ 97 % of steps in [0.05, 0.2)), so this is a correlation, not shown to be causal.
+  - Self-consistency: after an accepted step (fallback = the network's own previous plan shifted) the network
+    is accepted again in 73 % of steps for γ = 30, 36 % for γ = 100, 21 % unbounded, 3.7 % for γ = 10. γ = 10
+    is accepted mostly after rejected steps (39 %): unexplained.
+  - Not yet done: solver costs at sampled closed-loop states, to measure the error of the network and of the
+    fallback w.r.t. the optimum (decisive for the explanation).
+- **Slope of the plan vs of the raw output** (finite differences, normalized state, 1000 states × 4 directions):
+  median / max: unbounded raw 17.3/58.6, plan 3.8/30.7 (u 3.3/30.4, δ 1.4/6.7); γ = 10 raw 8.3/9.1, plan
+  3.3/7.9; γ = 30 raw 15.9/22.4, plan 4.0/16.5; γ = 100 raw 21.2/37.7, plan 4.1/25.3. 7–16 % of inputs have
+  |u| > 0.99. The bound constrains the raw output; the tanh/sigmoid decoder compresses it, and saturated inputs
+  need large raw values (tanh is flat there), so the raw slope needed exceeds the plan's slope.
+- **Longer training does not help (1000 epochs, patience 300; `benchmarks/results/working_note_lipschitz_e1000/`).**
+  All three stopped early (unbounded 478, γ = 30 at 471, γ = 100 at 771 epochs); validation loss flat from
+  epoch ~200 (changes in the 6th–7th digit). Evaluation identical to the 300-epoch networks (γ = 30: near origin
+  6.41 % vs 6.34 %; γ = 100: 5.70 % vs 5.74 %; unbounded 1.92 % both). The near-origin loss of the tanh-decoded
+  bounded networks is therefore not a training-length effect (with this learning-rate schedule).
+- **Filter acceptance explained (`benchmarks/step3_checks.py --part A`, `acceptance_vs_solver.json`).** 8 visited
+  states per W level per network, solver single shooting (best of LQR / network warm start), 160/160 solved
+  (local optima, not certified global). Median error w.r.t. the solver, network / fallback:
+
+  | W level | unbounded | γ = 10 | γ = 30 | γ = 100 |
+  |---|---|---|---|---|
+  | ≥ 1 | 0.08 / 0.16 % | 2.3 / 0.77 % | 0.34 / 0.16 % | 0.15 / 0.15 % |
+  | [0.1, 1) | 0.32 / 0.26 % | 5.3 / 1.5 % | 1.4 / 0.31 % | 1.0 / 0.28 % |
+  | [0.01, 0.1) | 0.46 / 0.20 % | 5.0 / 2.7 % | 4.3 / 1.2 % | 4.3 / 0.67 % |
+  | [1e-3, 0.01) | 0.71 / 0.28 % | 4.9 / 5.0 % | 7.7 / 2.5 % | 5.3 / 4.0 % |
+  | < 1e-3 | 0.70 / 0.27 % | 4.9 / 4.7 % | 8.3 / 5.3 % | 5.8 / 3.6 % |
+
+  The fallback is built from the network's own earlier plans, so a less accurate network also has a less
+  accurate fallback: near the origin the unbounded network's fallback is within 0.3 % of the optimum, the bounded
+  ones' within 2.5–5.3 %. The bounded networks are accepted more often because they compete with a worse
+  fallback, **not** because they are more accurate. Acceptance rate is not a quality measure; closed-loop cost
+  and error w.r.t. the solver are. (n = 8 per cell: indicative.)
+- **Clipping decoder (`decode_schedule(kind='clip')`, `SwiLinNN(decoder='clip')`, `--decoder clip`).**
+  u = clip(raw, ±1); δ = Euclidean projection of the raw durations onto {0.01 ≤ δ ≤ 1, Σδ = 10}
+  (δ_i = clip(b_i − ν), ν by bisection, implicit gradient 1_F(g − mean_F g) on the free set F). Working note
+  Sec. 4. Tests: feasibility, KKT of the projection, finite-difference gradient, non-expansiveness, bound on the
+  plan of a bounded network (`tests/test_lipschitz.py`, 9 pass; full suite 41 pass). Trained like the others
+  (300 epochs, 4 GB cap). Results (`benchmarks/results/working_note_lipschitz_clip/`):
+
+  | Network | gap 51 states mean / max % | near origin mean / max % | raw slope med / max | plan slope med / max | filter accepts | alone: decrease violated |
+  |---|---|---|---|---|---|---|
+  | tanh, unbounded | 0.068 / 0.32 | 1.9 / 5.9 | 17 / 59 | 3.8 / 31 | 7 % | 48 % |
+  | tanh, γ = 10 | 0.69 / 3.3 | 8.3 / 15.8 | 8.3 / 9.1 | 3.3 / 7.9 | 29 % | 85 % |
+  | tanh, γ = 30 | 0.116 / 0.61 | 6.3 / 31 | 16 / 22 | 4.0 / 16.5 | 24 % | 13 % |
+  | **clip, γ = 10** | 0.132 / 0.84 | 5.1 / 11.0 | 5.5 / 8.5 | 3.8 / 8.5 | 5.6 % | 92 % |
+  | **clip, γ = 30** | **0.084 / 0.70** | **2.5 / 5.0** | 6.9 / 13.7 | 4.6 / 12.8 | 79 % | 12 % |
+
+  Closed-loop cost with filter: clip γ = 10 6.4108, clip γ = 30 6.4092 (unbounded 6.4089). With clip, raw and plan
+  slopes nearly coincide (the bound now limits the plan). Clip γ = 10 ≈ tanh γ = 30 far from the origin and
+  better near it; clip γ = 30 is close to the unbounded network everywhere. No training stall observed
+  (18–19 % of inputs at |u| > 0.99, same as tanh). Clip γ = 30 alone ends at ‖x(20)‖ = 2.9e-4 (others ~1e-6):
+  not analyzed. Its 79 % acceptance has not been checked against the solver (see the acceptance caveat above).
+- **Steepness of the optimal plan (`step3_checks.py --part B`, `optimal_plan_slope.json`).** 5 lines through the
+  box (line 0 through the origin and the Paper x0), 41 points each, 205/205 solved; slope between neighbours in
+  box units. Solver plans: median 1.8–13.2, max 34–146 per line. Networks on the same lines: median 2.6–6.6,
+  max 4.5–24.7. **But the large solver values are not a property of the problem:** at the three steepest spots,
+  re-solving the same state from the neighbour's solution gives a plan at distance 0.5–2.1 from the first one with
+  cost within 2e-6 – 2.5e-5 (relative). The cost is very flat in many directions, so many quite different plans are
+  near-optimal; the "optimal plan" the solver returns depends on its warm start. With the neighbour's solution as
+  warm start the slopes at those spots drop from 53 / 125 / 13 to 2.2 / 9.7 / 3.7. Consequences: (i) sampling the
+  solver does not give a useful lower bound on the needed Lipschitz constant; the meaningful quantity is the best
+  cost reachable by a γ-Lipschitz plan, which only training measures (as above); (ii) continuation slopes (2–10)
+  are of the order of the networks' plan slopes, so γ ≈ 10–30 on the plan is consistent with near-optimal cost;
+  (iii) labels from the solver would be inconsistent (supports the Working note's choice of training on the cost).
+- **Recommendation for step 4:** clipping decoder with γ = 30 (accuracy close to unbounded, plan slope ≤ 12.8
+  sampled). γ = 10 with clipping is the cheaper alternative for the certificate (grid ~27× smaller) at 2× the
+  open-loop gap (0.13 % vs 0.08 %) and 5 % vs 2.5 % near the origin. Single seed each.
+- Correction to CLAUDE.md: it said `models/*.pt` are tracked; since upstream 03ac68c `.gitignore` has `models/*`,
+  so checkpoints are local only (fixed in CLAUDE.md). The redundant 1000-epoch checkpoints were deleted.
