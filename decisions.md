@@ -917,3 +917,22 @@ state, cost at or below the (local) solver, closed loop within the state limit, 
 δ_min. The gauge is valid too but costlier, slower and mostly rejected by the filter. Open points: a proof (not
 sampling) of validity over all of X0 for the projection (it is valid whenever S(x0, δ) is non-empty, guard
 otherwise; the guard was never triggered on test states); the 17 ms outlier; the very short first phases.
+
+### 2026-12-04 — Best known optimum (multi-start) and zoomed plots
+
+`benchmarks/step5_optimum.py`: for the 3 states of the solver closed loop, SLSQP is started from the uniform grid,
+from the plans of the 3 networks, and from 4 random duration vectors; all 24 runs ended valid. The lowest cost
+is the "best known optimum" (NOT certified global). Results (`benchmarks/results/step5_eval/optimum_table.json`),
+open-loop cost of the first plan relative to the best known optimum:
+
+| x0 | best known | solver from uniform grid | projection net | gauge net | penalty net |
+|---|---|---|---|---|---|
+| (0.55, −2.76, −5.51) | 7.381 | +2.6 % | +0.9 % | +4.6 % | +2.5 % |
+| (−0.80, −0.93, −5.66) | 8.132 | +1.9 % | +0.8 % | +5.7 % | +3.3 % |
+| (0.46, −1.40, 5.97) | 7.735 | +6.5 % | +0.7 % | +4.2 % | +4.0 % |
+
+- In all three, the best result came from starting SLSQP at the penalty network's plan; starting at the uniform grid
+  (the Paper-style reference used for "gap to solver" in the 100-state test) was never best, and two random starts
+  ended much worse (10.17, 11.43). This confirms that the earlier negative gaps reflect local minima of the solver.
+- The projection network is within 0.7–0.9 % of the best known optimum on these states, open loop.
+- Plots zoomed on the transient: `plots/open_loop_zoom.png` (0–3 s), `plots/closed_loop_zoom.png` (0–2.5 s).
