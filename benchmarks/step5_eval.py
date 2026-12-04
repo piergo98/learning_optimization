@@ -81,6 +81,7 @@ def closed_loop(net, layer, cs, x0, t_final, dense=20):
     x, t, prev = np.asarray(x0, float), 0.0, None
     log = dict(W=[], ell=[], acc=[], tc=[], d0=[])
     peak = abs(x[1])
+    traj_t, traj_x, traj_u = [0.0], [x.copy()], []
     Z = np.zeros((4, 4))
     Z[:3, :3], Z[:3, 3:] = A, B
     while t < t_final:
@@ -118,6 +119,9 @@ def closed_loop(net, layer, cs, x0, t_final, dense=20):
             Mt = sl.expm(Z * d0 * s / dense)
             xs = Mt[:3, :3] @ x + Mt[:3, 3:] @ u0
             peak = max(peak, abs(xs[1]))
+            traj_t.append(t + d0 * s / dense)
+            traj_x.append(xs.copy())
+        traj_u.append((t, t + d0, float(u0[0])))
         prev = (np.asarray(u).reshape(p.N, p.m), np.asarray(d), x.copy())
         x = xs
         t += d0
@@ -127,7 +131,9 @@ def closed_loop(net, layer, cs, x0, t_final, dense=20):
                 accepted=float(np.mean(log['acc'])), first_accepted=bool(log['acc'][0]),
                 max_decrease_violation=float(dec.max()) if len(dec) else 0.0,
                 t_candidate_mean=float(np.mean(log['tc'])), t_candidate_max=float(np.max(log['tc'])),
-                final_norm=float(np.linalg.norm(x)))
+                final_norm=float(np.linalg.norm(x)),
+                traj=dict(t=np.array(traj_t), x=np.array(traj_x), u=np.array(traj_u), acc=np.array(log['acc']),
+                          W=W, ell=ell))
 
 
 def main(argv=None):
@@ -155,6 +161,9 @@ def main(argv=None):
         ol = open_loop(net, layer, cs, X[:args.n_open], solver)
         print(name, 'open loop', json.dumps(ol), flush=True)
         cl = [closed_loop(net, layer, cs, x0, args.t_final) for x0 in X[:args.n_closed]]
+        trajs = [c.pop('traj') for c in cl]
+        np.savez(os.path.join(args.out, f'traj_{name}.npz'), X=X[:args.n_closed],
+                 **{f'{k}_{i}': v for i, tr in enumerate(trajs) for k, v in tr.items()})
         agg = {k: [c[k] for c in cl] for k in cl[0]}
         cls = dict(n=len(cl), max_abs_x2=float(np.max(agg['max_abs_x2'])),
                    accepted_mean=float(np.mean(agg['accepted'])), accepted_min=float(np.min(agg['accepted'])),

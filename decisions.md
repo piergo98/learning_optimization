@@ -854,3 +854,66 @@ needs a driver-module reload with sudo) → everything on CPU. `SwiLin` defaulte
 unconditionally (broke `SwiLinNN` and `test_stat_validation`): now CUDA only if available. Thread
 oversubscription (load 45 on 32 cores; torch/BLAS start ~100 threads per process) made small linear algebra
 10–100× slower: run jobs with OMP/MKL/OPENBLAS_NUM_THREADS = 2–4 and torch.set_num_threads.
+
+### 2026-12-04 — Step 5.5 started: dataset, online timing, pretraining
+
+- **Dataset** (`benchmarks/step5_data.py states`, n_check 10): train 20000 (seed 1), validation 2000 (seed 2),
+  test 500 (seed 3), all in box ∩ X0 (a valid plan exists on the uniform grid). Acceptance of the box sampler
+  ≈ 0.56–0.57, i.e. about 43 % of the original box has no valid plan under |u| ≤ 10, |x2| ≤ 3.5 and is excluded
+  (user decision: train only where a solution exists). Committed (`data/step5/states.npz`).
+- **Online path, one state, one thread** (Python prototype, after merging rows + end map into one pass and
+  calling the duration guard only where the layer fails): network + duration projection 1.0 ms; penalty plan
+  1.0 ms; projection plan 5.7 ms; gauge plan 8.1 ms (was 9.0 / 18.7 ms). Both are now below the 10 ms budget
+  (δ_min) in this prototype, but with little room for the gauge; timing on the test set comes from
+  `benchmarks/step5_eval.py`.
+- **Pretraining A** (`s5_pre`): 3×256 tanh, layer = plain clip of u, no penalty (pen-weight 0), 1500 epochs of
+  20000 states, batch 256, CPU 8 threads, ≈ 1.8 s/epoch, peak memory ≈ 1.1 GB. Purpose: a good starting point
+  for the three fine-tunings (penalty, projection, gauge); its own validity is expected to be poor (≈ 65 % of
+  validation plans valid after 2 epochs).
+- **Solver reference**: SLSQP on the first 100 test states (`data/step5/solver_test.npz`), ≈ 17 s per state.
+
+### 2026-12-04 — Step 5.5/5.6 results: three fine-tuned networks (projection, gauge, penalty)
+
+All three start from `s5_pre` (pretrained, 75 % of validation plans valid, relative cost 0.638). CPU, 4 threads.
+- `s5_pen`: penalty weight 10, 300 epochs × 5000 states. `s5_proj`: elastic projection, slack weight 10, 150 × 4000,
+  lr 3e-4. `s5_gauge`: gauge + guard, 100 × 4000, lr 3e-4 (80 min). Validation (500 states): relative cost 0.648 /
+  0.643 / 0.657 (penalty / projection / gauge), all 500 plans valid for all three.
+
+**Open loop, 500 test states** (`benchmarks/results/step5_eval/<model>/results.json`; validity = independent
+check of rows with margins + terminal set; gap vs the solver on the first 100 test states):
+
+| | valid | gap to solver mean / median / max / min | time mean / p99 (one state, Python) |
+|---|---|---|---|
+| projection | 500/500 | −1.3 % / −1.1 % / +0.2 % / −5.3 % | 6.7 / 7.5 ms |
+| gauge | 500/500 | +0.6 % / +0.6 % / +10.4 % / −2.1 % | 10.5 / 13.3 ms |
+| penalty | 499/500 | −0.7 % / −0.5 % / +2.7 % / −4.8 % | 1.2 / 1.3 ms |
+
+- **Negative gaps mean the solver is not globally optimal**: SLSQP from the uniform grid stops in local minima of
+  the (non-convex in δ) problem; the networks, trained over all states, often find better schedules. So the
+  "gap" is to a local reference, not to the optimum. Do not read it as "the network beats the optimum".
+- Projection and gauge: 100 % valid by construction (sampled check on 500 states, not a certificate over X0).
+  Penalty: 1 invalid plan out of 500 (and 1 of the 100 with a solver reference), as expected without a layer.
+- Timing: projection is under the 10 ms budget on all 500 states (p99 7.5 ms); **the gauge is over it on
+  average (10.5 ms)**. Prototype numbers; the gauge's centre computation dominates.
+
+**Closed loop, 30 test states, 8 s, outer filter** (candidate applied iff valid and J ≤ J(shifted plan)):
+- All three: max |x2| (20 points per applied phase) ≤ 3.4994 (projection), 3.492 (gauge), 3.481 (penalty);
+  decrease W_{k+1} ≤ W_k − ℓ_k holds up to 1e-12 (rounding); final ‖x‖ ≤ 0.028; first plan always accepted.
+- Acceptance of the network's plan (mean / worst run): projection 96 % / 79 %, penalty 98 % / 88 %,
+  **gauge 39 % / 15 %**: the gauge's plans are often worse than the shifted previous plan (its map pulls u toward
+  the centre, which costs more), so the filter keeps the shifted plan. Stability is unaffected (filter), but the
+  gauge network is not doing the work.
+- Candidate time per step: projection mean 6.5 ms, max 17 ms (one outlier above the budget); gauge 8.9 / 14 ms;
+  penalty 1.2 / 4 ms.
+- First-phase lengths differ: in 8 s the penalty network replans ~750 times (δ0 ≈ δ_min), projection ~220,
+  gauge ~80, solver 33–62. Short first phases are allowed (budget δ_min) but this was not intended; worth a look.
+
+**Same 3 starting states as the solver closed loop** (`benchmarks/results/step5_eval/compare.json`, plot
+`plots/compare.png`): realized cost relative to the solver with the limit: projection −2.3 / −1.5 / −5.8 %,
+gauge −0.6 / +1.0 / −2.6 %, penalty −1.5 / +0.3 / −3.3 %. Max |x2| ≤ 3.4996 everywhere.
+
+**Assessment.** The projection layer gives what step 5 asked for in this setting: valid plans on every sampled
+state, cost at or below the (local) solver, closed loop within the state limit, and online time mostly within
+δ_min. The gauge is valid too but costlier, slower and mostly rejected by the filter. Open points: a proof (not
+sampling) of validity over all of X0 for the projection (it is valid whenever S(x0, δ) is non-empty, guard
+otherwise; the guard was never triggered on test states); the 17 ms outlier; the very short first phases.
