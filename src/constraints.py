@@ -307,6 +307,21 @@ class StateConstraints:
         Jd = self._cat_rows(o['D'] + dmarg, dm0, -o['D'] + dmarg, dm0)
         return v, Ju, Jd
 
+    def rows_and_end_map(self, delta, x0):
+        """rows() and end_map() from one pass: (G, r, off, Q)."""
+        delta, x0 = delta.to(torch.float64), x0.to(torch.float64)
+        d = self._AB(delta.device)
+        o = self._propagate(None, delta, x0, want_G=True, want_D=False)
+        marg, m0, _ = self._margins(delta)
+        Bt, c, Nm = delta.shape[0], len(self.coords), self.prob.N * self.prob.m
+        marg = marg.permute(0, 3, 1, 2).reshape(Bt, c, -1)
+        x00 = x0[:, d['sel']]
+        zero = torch.zeros(Bt, c, Nm, dtype=torch.float64, device=delta.device)
+        ub, lb = d['ub'][None, :, None], d['lb'][None, :, None]
+        G = self._cat_rows(o['G'], zero, -o['G'], zero)
+        r = self._cat_rows(ub - marg - o['off'], d['ub'] - m0 - x00, -lb - marg + o['off'], -d['lb'] - m0 + x00)
+        return G, r, torch.einsum('bij,bj->bi', o['PN'], x0), o['QN']
+
     def end_map(self, delta, x0):
         """x_N = off + Q u: returns off (B, n), Q (B, n, N*m)."""
         delta, x0 = delta.to(torch.float64), x0.to(torch.float64)

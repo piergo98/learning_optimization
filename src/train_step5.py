@@ -55,19 +55,24 @@ def plan(net, sc, x0, layer, elastic=True, with_guard=True):
     if layer == 'penalty':
         u = a.clamp(float(prob.u_lb[0]), float(prob.u_ub[0]))
         return u.reshape(-1, N, m), delta, info
-    if with_guard:
-        need_int = layer == 'gauge'
-        dg, lam = guard(sc, delta.detach(), x0, need_interior=need_int)
-        moved = lam < 1
-        info['guard_moved'] = int(moved.sum())
-        if bool(moved.any()):
-            delta = torch.where(moved[:, None], dg, delta)
-    sd = SliceData(sc, delta, x0)
+    fn = project if layer == 'projection' else gauge
+    kw = dict(elastic=elastic) if layer == 'projection' else {}
+    a_in = a if layer == 'projection' else a / float(prob.u_ub[0])
+    u, li = fn(a_in, SliceData(sc, delta, x0), **kw)
+    info['guard_moved'] = 0
+    if with_guard and not bool(li['ok'].all()):
+        # duration guard only where the layer failed (S empty / no interior): pull delta toward the uniform grid
+        bad = torch.nonzero(~li['ok']).flatten()
+        dg, lam = guard(sc, delta[bad].detach(), x0[bad], need_interior=layer == 'gauge')
+        u_b, li_b = fn(a_in[bad], SliceData(sc, dg, x0[bad]), **kw)
+        u = u.index_put((bad,), u_b)
+        delta = delta.index_put((bad,), dg)
+        li['ok'] = li['ok'].index_put((bad,), li_b['ok'])
+        if 't' in li:
+            li['t'] = li['t'].index_put((bad,), li_b['t'])
+        info['guard_moved'] = int((lam < 1).sum())
     if layer == 'projection':
-        u, li = project(a, sd, elastic=elastic)
         info['t'] = li['t']
-    else:
-        u, li = gauge(a / float(prob.u_ub[0]), sd)
     info['ok'] = li['ok']
     return u.reshape(-1, N, m), delta, info
 
@@ -158,7 +163,7 @@ def main(argv=None):
             ref = 0.5 * torch.einsum('bi,ij,bj->b', x0[okm], E, x0[okm]).clamp_min(1e-12)
             rel = (J / ref).mean()
             loss = rel
-            if args.layer == 'penalty':
+            if args.layer == 'penalty' and args.pen_weight > 0:
                 pen, _, _ = penalties(sc, u, d, x0)
                 loss = loss + args.pen_weight * pen.mean()
                 stats['pen'] += float(pen.mean()) * len(x0)

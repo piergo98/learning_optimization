@@ -43,7 +43,7 @@ class SliceData:
     def __init__(self, sc: StateConstraints, delta: torch.Tensor, x0: torch.Tensor):
         p = sc.prob
         self.sc, self.N, self.m = sc, p.N, p.m
-        G, r = sc.rows(delta, x0)
+        G, r, off, Q = sc.rows_and_end_map(delta, x0)
         nz = G.detach().abs().amax((0, 2)) > 0                       # rows that depend on u (all but x0 rows)
         self.G, self.r = G[:, nz], r[:, nz]
         self.r_const = r[:, ~nz]                                      # x0 rows: need r_const >= 0
@@ -51,7 +51,7 @@ class SliceData:
         self.ub = torch.as_tensor(np.tile(p.u_ub, p.N), dtype=torch.float64)
         self.alpha = sc.terminal_alpha
         if self.alpha is not None:
-            self.off, self.Q = sc.end_map(delta, x0)
+            self.off, self.Q = off, Q
             self.E = torch.as_tensor(p.E, dtype=torch.float64)
 
     def q(self, u, b=None):
