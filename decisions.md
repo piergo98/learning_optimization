@@ -936,3 +936,18 @@ open-loop cost of the first plan relative to the best known optimum:
   ended much worse (10.17, 11.43). This confirms that the earlier negative gaps reflect local minima of the solver.
 - The projection network is within 0.7–0.9 % of the best known optimum on these states, open loop.
 - Plots zoomed on the transient: `plots/open_loop_zoom.png` (0–3 s), `plots/closed_loop_zoom.png` (0–2.5 s).
+
+### 2026-12-04 — Does the projection layer limit what the network can represent? (argument, not yet in a test)
+
+Map: raw output (a, b) → δ = projection of b onto the duration set (capped simplex) → u = projection of a onto
+S(x0, δ). Both projections are the identity on their target sets, so every valid plan (u*, δ*) is an output (take
+a = u*, b = δ*): the layer is onto the valid set and loses nothing. For fixed δ the u-projection is 1-Lipschitz, so
+it never enlarges the network's error in u: ‖Π(a) − u*‖ ≤ ‖a − u*‖ when u* ∈ S(x0, δ). Claim: for any continuous
+valid policy π* on a compact set of starting states, with S(x0, δ*(x0)) having an interior point (Slater) for every
+x0, there are networks whose layered output is valid everywhere and uniformly within any ε of π* (universal
+approximation of the raw output + continuity of δ ↦ S(x0, δ) under Slater). Limits: (i) the optimal policy itself may
+be discontinuous (several local optima in δ, switching with x0); then no continuous map approximates it uniformly,
+with or without the layer; (ii) where S has no interior a small δ error can make S empty and the guard changes δ;
+(iii) "valid" means the tightened constraints (check points + margins, δ ≥ δ_min, terminal set), slightly
+conservative w.r.t. the exact continuous-time limit; (iv) existence, not a training guarantee. The gauge's factor
+‖z‖∞/γ can enlarge errors; the projection's cannot.
