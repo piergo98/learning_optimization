@@ -1399,7 +1399,7 @@ if __name__ == "__main__":
     ap.add_argument('--tag', default=None)
     ap.add_argument('--patience', type=int, default=100)
     ap.add_argument('--delta-min', type=float, default=1e-8, help='Paper/OCSLC: 1e-8; Working note: 0.01')
-    ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov'])
+    ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov', 'sampled'])
     ap.add_argument('--zero-u-at-origin', action='store_true', help='input logits f(x) - f(0)')
     ap.add_argument('--loss', default='absolute', choices=['absolute', 'relative'])
     ap.add_argument('--decoder', default='tanh', choices=['tanh', 'clip'])

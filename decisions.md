@@ -783,3 +783,26 @@ with optimized durations may differ. Script `benchmarks/step5_setting.py` (+ scr
   (one linear program per state, 3.5 ms with n_check 10, 6.8 ms with 20). Acceptance 58 % (proxy without margin
   was 59.8 %).
 - n_check not fixed yet (10 vs 20): to be decided with the online timing of step 5.4 (rows double with 20).
+
+## 2026-12-04 — Step 5.2 done: terminal ingredients without stability (`terminal='sampled'`)
+
+- Installing `cvxpy` was refused by the permission system; a nonlinear-program version (CasADi/IPOPT with
+  "−matrix = L Lᵀ" slacks) failed (max-iterations / "infeasible", violating results). Final method: the standard
+  convex reformulation W = E⁻¹, Y = K W (congruence + Schur complement → linear matrix inequalities on a grid
+  of 60 holding times, geometric near δmin + linear), solved by a small dense barrier (interior-point) method in
+  numpy (`terminal._lmi_barrier`, phase I + central path, exact gradient/Hessian), minimizing trace(E)
+  (via [[X, I], [I, W]] ≥ 0). Strict margin: condition ≤ −1e-4·δ·I. ~15 s, cached in
+  `data/terminal_sampled_cache.json` (keyed by A, B, Q, R, δ range, limits).
+- Result for |u| ≤ 10, |x2| ≤ 3.5, δ ∈ [0.01, 1]: K = [−1.028, −0.011, 0.411], eig E = 0.39 / 0.65 / 1.74,
+  trace 2.78 vs Lyapunov (K = 0) 6.09: the general design also gives a tighter terminal cost. Check on 2000–4000
+  holding times: max eigenvalue −1e-6 (= the margin at δmin). Grid check, not a proof for the continuum (as
+  before for CARE/Lyapunov; Lyapunov K = 0 was exact).
+- Unstable variant (A11 = +0.3): K = [−2.27, 0.03, 0.35], trace E 4.97, condition holds on the fine grid. So the
+  design does not rely on stability (needed for the cart-pole).
+- Terminal set {x'Ex ≤ α}: α = 5.10, limited by x2 staying within ±3.5 **during** a terminal phase of up to 1 s
+  (u = Kx held; sup over t on a 1e-3 grid, ×0.99 safety; input limit gives α = 89, not active). Invariant at
+  phase ends by the terminal condition; dense simulation test from boundary points passes.
+- `CLQRProblem.terminal_alpha` (None = no terminal constraint, as before); `closed_loop.terminal_plan` now does
+  the sample-and-hold rollout for K ≠ 0. Tests: tests/test_terminal.py (11 passed).
+- Note: the step-5 problem is now `pannocchia_problem(40, delta_min=0.01, terminal='sampled', u_max=10,
+  x2_limit=3.5)`: terminal cost and constraint differ from the Lyapunov variant used up to step 4.

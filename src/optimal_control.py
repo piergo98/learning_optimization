@@ -53,6 +53,7 @@ class CLQRProblem:
     state_ub: Optional[np.ndarray] = None
     terminal: str = "care"                                   # how E was chosen (label, see pannocchia_problem)
     K_term: Optional[np.ndarray] = None                      # terminal input law u = K_term x (m, n)
+    terminal_alpha: Optional[float] = None                   # terminal set {x'Ex <= alpha}; None = no constraint
 
     def __post_init__(self):
         self.A = [np.atleast_2d(np.asarray(a, dtype=float)) for a in self.A]
@@ -78,7 +79,7 @@ class CLQRProblem:
         return i % len(self.A)
 
 
-TERMINAL_CHOICES = ("care", "lyapunov")
+TERMINAL_CHOICES = ("care", "lyapunov", "sampled")
 
 
 def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min: float = 1e-8,
@@ -92,6 +93,11 @@ def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min
                               Does NOT satisfy the Working note's terminal condition for any delta > 0.
                  'lyapunov' -> E solves A'E + EA + Q = 0, K_term = 0. Valid because A is Hurwitz; satisfies
                               the terminal condition with equality for every delta (src/terminal.py).
+                 'sampled'  -> (step 5.2) K_term, E from terminal.design_sampled_terminal: terminal condition
+                              for every holding time in [delta_min, delta_max] (grid + strict margin), no
+                              stability of A needed; terminal set level alpha from
+                              terminal.terminal_level_continuous (state/input limits held in continuous time).
+                              Cached in data/terminal_sampled_cache.json (first call ~15 s).
     delta_max defaults to T/10 (OCSLC). Note: with N <= 10 that box forces/blocks a uniform grid.
     Step 5 (decisions.md, 2026-12-04; our choice, not the Paper's): u_max = 10, x2_limit = 3.5 gives |u| <= 10
     and |x2| <= 3.5 (other states keep the never-active +-100 box). Defaults: |u| <= 1, +-100 box (Paper/OCSLC).
@@ -107,13 +113,15 @@ def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min
         E = scipy.linalg.solve_continuous_lyapunov(A.T, -Q)
         E = 0.5 * (E + E.T)
         K_term = np.zeros((B.shape[1], A.shape[0]))
-    else:
+    elif terminal != "sampled":
         raise ValueError(f"terminal must be one of {TERMINAL_CHOICES}")
     T = 10.0
     state_ub = 100 * np.ones(3)
     if x2_limit is not None:
         state_ub[1] = x2_limit
-    return CLQRProblem(
+    if terminal == "sampled":
+        E = K_term = np.zeros((3, 3))                         # placeholders, set below
+    prob = CLQRProblem(
         A=[A], B=[B], Q=Q, R=R, E=E, T=T, N=N,
         u_lb=-u_max, u_ub=u_max, delta_min=delta_min, delta_max=T / 10 if delta_max is None else delta_max,
         terminal=terminal, K_term=K_term,
@@ -123,6 +131,36 @@ def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min
         x0_box=(np.array([-2.0, -6.0, -6.0]), np.array([2.0, 6.0, 6.0])),
         state_lb=-state_ub, state_ub=state_ub,
     )
+    if terminal == "sampled":
+        prob.E, prob.K_term, prob.terminal_alpha = _sampled_terminal_cached(prob)
+    return prob
+
+
+def _sampled_terminal_cached(prob: CLQRProblem):
+    """(E, K, alpha) of terminal='sampled', cached on disk keyed by the data they depend on."""
+    import hashlib
+    import json
+    import os
+    from src.terminal import design_sampled_terminal, terminal_level_continuous
+    key_data = [np.round(np.asarray(a), 12).tolist() for a in (prob.A, prob.B, prob.Q, prob.R)]
+    key_data += [prob.delta_min, prob.delta_max, prob.u_lb.tolist(), prob.u_ub.tolist(),
+                 np.asarray(prob.state_lb).tolist(), np.asarray(prob.state_ub).tolist(), "v1"]
+    key = hashlib.sha1(json.dumps(key_data).encode()).hexdigest()
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
+                        "terminal_sampled_cache.json")
+    cache = {}
+    if os.path.exists(path):
+        with open(path) as fh:
+            cache = json.load(fh)
+    if key not in cache:
+        r = design_sampled_terminal(prob)
+        lvl = terminal_level_continuous(prob, r["E"], r["K"])
+        cache[key] = dict(E=r["E"].tolist(), K=r["K"].tolist(), alpha=lvl["alpha"], active=lvl["active"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(cache, fh, indent=1)
+    c = cache[key]
+    return np.array(c["E"]), np.array(c["K"]), float(c["alpha"])
 
 
 # ============================================================================

@@ -81,3 +81,63 @@ def test_reachable_set_bound_holds_on_random_plans():
 def test_problem_rejects_unknown_terminal():
     with pytest.raises(ValueError):
         pannocchia_problem(40, terminal="foo")
+
+
+# ---------------------------------------------------------------- step 5.2: sampled terminal ingredients
+FINE = np.linspace(0.01, 1.0, 2000)
+
+
+@pytest.fixture(scope="module")
+def sampled():
+    return pannocchia_problem(40, delta_min=0.01, terminal="sampled", u_max=10, x2_limit=3.5)
+
+
+def test_sampled_terminal_condition_on_fine_grid(sampled):
+    eigs = tm.terminal_condition_eigs(sampled, FINE)
+    assert eigs.max() < 0                                            # strict, on 2000 holding times
+    assert not np.allclose(sampled.K_term, 0)
+    assert np.trace(sampled.E) < np.trace(pannocchia_problem(40, delta_min=0.01, terminal="lyapunov").E)
+
+
+def test_sampled_design_works_for_unstable_system():
+    import dataclasses
+    p = pannocchia_problem(40, delta_min=0.01, terminal="lyapunov", u_max=10, x2_limit=3.5)
+    A = p.A[0].copy()
+    A[0, 0] = 0.3                                                    # x1 unstable
+    pu = dataclasses.replace(p, A=[A])
+    r = tm.design_sampled_terminal(pu, n_grid=30)
+    assert tm.terminal_condition_eigs(pu, FINE, E=r["E"], K=r["K"]).max() < 0
+
+
+def test_terminal_set_invariant_and_inside_limits(sampled):
+    """From points on the boundary of X_f, the terminal law with random holding times keeps x'Ex <= alpha at the
+    phase ends and |x2(t)| <= 3.5, |u| <= 10 at every t (dense check)."""
+    p = sampled
+    A, B, E, K, alpha = p.A[0], p.B[0], p.E, p.K_term, p.terminal_alpha
+    rng = np.random.default_rng(0)
+    L = np.linalg.cholesky(np.linalg.inv(E))
+    for _ in range(30):
+        z = rng.normal(size=3)
+        x = np.sqrt(alpha) * L @ (z / np.linalg.norm(z))            # on the boundary x'Ex = alpha
+        for _ in range(5):
+            d = rng.uniform(p.delta_min, p.delta_max)
+            u = K @ x
+            assert np.abs(u).max() <= 10 + 1e-9
+            for t in np.linspace(0, d, 200):
+                xt = phase_matrices_numpy(A, B, p.Q, t)[0] @ x + phase_matrices_numpy(A, B, p.Q, t)[1] @ u if t > 0 else x
+                assert abs(xt[1]) <= 3.5 + 1e-9
+            x = xt
+            assert x @ E @ x <= alpha * (1 + 1e-9)
+
+
+def test_terminal_plan_matches_numpy_rollout(sampled):
+    import torch
+    from src.closed_loop import terminal_plan
+    from src.optimal_control import CLQRTorch
+    p = sampled
+    ocp = CLQRTorch(p)
+    x = torch.tensor([[0.5, -1.0, 2.0]], dtype=torch.float64)
+    d = torch.full((1, p.N), p.T / p.N, dtype=torch.float64)
+    u, _ = terminal_plan(p, ocp, x, d)
+    xs = rollout_numpy(p, u[0].numpy(), d[0].numpy(), x[0].numpy())
+    np.testing.assert_allclose(u[0].numpy(), xs[:-1] @ p.K_term.T, atol=1e-12)

@@ -75,7 +75,7 @@ def main():
     ap.add_argument('--skip-ms', action='store_true')
     ap.add_argument('--out', default=None)
     ap.add_argument('--delta-min', type=float, default=1e-8, help='Paper: 1e-8; Working note: 0.01')
-    ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov'])
+    ap.add_argument('--terminal', default='care', choices=['care', 'lyapunov', 'sampled'])
     args = ap.parse_args()
 
     torch.set_num_threads(1)

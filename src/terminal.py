@@ -151,6 +151,199 @@ if __name__ == "__main__":
     from src.optimal_control import pannocchia_problem
     ap = argparse.ArgumentParser(description="Terminal ingredients of the Working note for Pannocchia's system")
     ap.add_argument('--delta-min', type=float, default=0.01)
-    ap.add_argument('--terminal', default='lyapunov', choices=['care', 'lyapunov'])
+    ap.add_argument('--terminal', default='lyapunov', choices=['care', 'lyapunov', 'sampled'])
     a = ap.parse_args()
     print(json.dumps(summary(pannocchia_problem(40, delta_min=a.delta_min, terminal=a.terminal)), indent=2))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Step 5.2: terminal ingredients that do not rely on A being stable (decisions.md, 2026-12-04)
+# ---------------------------------------------------------------------------------------------------------------
+
+def _lmi_barrier(F0s, Fis, c, t0=1.0, mu=8.0, tol=1e-9, max_newton=200):
+    """Minimize c'v subject to F_j(v) = F0s[j] + sum_i v_i Fis[j][i] > 0 (positive definite), j = 1..J.
+
+    Small dense barrier (interior-point) method: phase I finds a strictly feasible point by minimizing s with
+    F_j(v) + s I > 0, then the central path t c'v - sum_j log det F_j(v) is followed with damped Newton steps
+    (gradient -tr(F^-1 F_i), Hessian tr(F^-1 F_i F^-1 F_k), exact). Duality gap <= J_dim / t at the end.
+    Written for a handful of variables (here ~15) and ~60 blocks of size ~13.
+    """
+    nv = len(c)
+
+    def newton(v, obj, t, F0s_, Fis_):
+        nv = len(v)
+        for _ in range(max_newton):
+            g = t * obj.copy()
+            H = np.zeros((nv, nv))
+            for F0, Fi in zip(F0s_, Fis_):
+                F = F0 + np.tensordot(v, Fi, 1)
+                Finv = np.linalg.inv(F)
+                FiF = np.einsum('ab,ibc->iac', Finv, Fi)          # F^-1 F_i
+                g -= np.einsum('iaa->i', FiF)
+                H += np.einsum('iab,kba->ik', FiF, FiF)
+            step = -np.linalg.solve(H + 1e-14 * np.eye(nv), g)
+            dec = float(-g @ step)
+            if dec / 2 < 1e-10:
+                return v
+            s = 1.0
+            def ok(w):
+                try:
+                    for F0, Fi in zip(F0s_, Fis_):
+                        np.linalg.cholesky(F0 + np.tensordot(w, Fi, 1))
+                    return True
+                except np.linalg.LinAlgError:
+                    return False
+            def phi(w):
+                val = t * obj @ w
+                for F0, Fi in zip(F0s_, Fis_):
+                    val -= np.linalg.slogdet(F0 + np.tensordot(w, Fi, 1))[1]
+                return val
+            f0 = phi(v)
+            while not ok(v + s * step) or phi(v + s * step) > f0 - 0.25 * s * dec:
+                s *= 0.5
+                if s < 1e-14:
+                    return v
+            v = v + s * step
+        return v
+
+    # phase I: variables (v, s), F_j(v) + s I > 0, minimize s; start v = 0, s large
+    J_dim = sum(F0.shape[0] for F0 in F0s)
+    s0 = 1.0 + max(-np.linalg.eigvalsh(F0).min() for F0 in F0s)
+    F0p = list(F0s) + [np.eye(1) * 1e6]                          # keeps s bounded above (s < 1e6)
+    Fip = [np.concatenate([Fi, np.eye(F0.shape[0])[None]], 0) for F0, Fi in zip(F0s, Fis)]
+    Fip.append(np.concatenate([np.zeros((nv, 1, 1)), -np.ones((1, 1, 1))], 0))
+    w = np.r_[np.zeros(nv), s0]
+    objp = np.r_[np.zeros(nv), 1.0]
+    t = 1.0
+    while True:
+        w = newton(w, objp, t, F0p, Fip)
+        if w[-1] < -1e-6:
+            break
+        if J_dim / t < 1e-9:
+            raise RuntimeError(f"LMI infeasible on the grid (phase I stopped at s = {w[-1]:.3e})")
+        t *= mu
+    v = w[:nv]
+    t = t0
+    while J_dim / t > tol:
+        v = newton(v, c, t, F0s, Fis)
+        t *= mu
+    return v
+
+
+def design_sampled_terminal(prob: CLQRProblem, n_grid: int = 60, rel_margin: float = 1e-4) -> Dict[str, object]:
+    """Terminal gain K and terminal cost E such that, on a grid of holding times delta in [delta_min, delta_max],
+        Phi_K' E Phi_K - E + [I; K]' Tt(delta) [I; K] <= -rel_margin * delta * I,   Phi_K = e^{A delta} + Gam K
+    (the Working note's terminal condition with a small strict margin), minimizing trace(E).
+
+    Needs no stability of A. Convex reformulation (standard): W = E^-1, Y = K W, Z = Phi W + Gam Y, V = [W; Y],
+    Tt = L_T L_T'. Congruence with W and a Schur complement turn the condition into the LMI
+        [[W, Z', V' L_T, sqrt(eps) W], [Z, W, 0, 0], [L_T' V, 0, I, 0], [sqrt(eps) W, 0, 0, I]] > 0,
+    eps = rel_margin * delta (the margin term W (eps I) W of the congruence), linear in (W, Y); trace(E) = trace(W^-1) is minimized through X with
+    [[X, I], [I, W]] > 0, minimize trace(X). Solved by `_lmi_barrier`. Grid: geometric near delta_min, then
+    linear. The caller must re-check on a fine grid (`terminal_condition_eigs`): a grid check, not a proof for
+    the continuum; the strict margin is there to cover the gaps.
+    """
+    A, B = _single_mode(prob)
+    n, m = A.shape[0], B.shape[1]
+    grid = np.unique(np.r_[np.geomspace(prob.delta_min, prob.delta_max, n_grid // 2),
+                           np.linspace(prob.delta_min, prob.delta_max, n_grid - n_grid // 2)])
+    # variable vector: W (sym n), Y (m x n), X (sym n)
+    sym_idx = [(i, j) for i in range(n) for j in range(i + 1)]
+    ns = len(sym_idx)
+    nv = 2 * ns + m * n
+
+    def basis_sym(k):
+        Bm = np.zeros((n, n))
+        i, j = sym_idx[k]
+        Bm[i, j] = Bm[j, i] = 1.0
+        return Bm
+
+    def unpack(v):
+        W = sum(v[k] * basis_sym(k) for k in range(ns))
+        Y = v[ns:ns + m * n].reshape(m, n)
+        X = sum(v[ns + m * n + k] * basis_sym(k) for k in range(ns))
+        return W, Y, X
+
+    def block(W, Y, d, with_const):
+        Phi, Gam = phase_matrices_numpy(A, B, prob.Q, d)[:2]
+        LT = np.linalg.cholesky(stage_matrix(prob, d))
+        Z = Phi @ W + Gam @ Y
+        V = np.vstack([W, Y])
+        se = np.sqrt(rel_margin * d)
+        p = n + m
+        size = 3 * n + p
+        F = np.zeros((size, size))
+        F[:n, :n] = W
+        F[n:2 * n, :n] = Z
+        F[:n, n:2 * n] = Z.T
+        F[n:2 * n, n:2 * n] = W
+        F[2 * n:2 * n + p, :n] = LT.T @ V
+        F[:n, 2 * n:2 * n + p] = V.T @ LT
+        F[2 * n + p:, :n] = se * W
+        F[:n, 2 * n + p:] = se * W
+        if with_const:
+            F[2 * n:, 2 * n:] += np.eye(n + p)
+        return F
+
+    F0s, Fis = [], []
+    zero = np.zeros(nv)
+    for d in grid:
+        F0s.append(block(*unpack(zero)[:2], d, True))
+        Fis.append(np.array([block(*unpack(np.eye(nv)[i])[:2], d, False) for i in range(nv)]))
+    # [[X, I], [I, W]] > 0
+    def xblock(v, const):
+        W, _, X = unpack(v)
+        F = np.zeros((2 * n, 2 * n))
+        F[:n, :n], F[n:, n:] = X, W
+        if const:
+            F[:n, n:] = F[n:, :n] = np.eye(n)
+        return F
+    F0s.append(xblock(zero, True))
+    Fis.append(np.array([xblock(np.eye(nv)[i], False) for i in range(nv)]))
+    c = np.zeros(nv)
+    for k, (i, j) in enumerate(sym_idx):
+        if i == j:
+            c[ns + m * n + k] = 1.0                                 # trace(X)
+    v = _lmi_barrier(F0s, Fis, c)
+    W, Y, _ = unpack(v)
+    E = np.linalg.inv(W)
+    return dict(E=0.5 * (E + E.T), K=Y @ np.linalg.inv(W), grid=grid)
+
+
+def terminal_level_continuous(prob: CLQRProblem, E: np.ndarray, K: np.ndarray, dt: float = 1e-3,
+                              safety: float = 0.99) -> Dict[str, float]:
+    """Largest alpha such that from every x with x'Ex <= alpha, holding u = Kx for any t in [0, delta_max]
+    keeps every state inside the state box (continuous time, not only at the end of the phase) and Kx inside the
+    input box. max_{x'Ex <= alpha} c'x = sqrt(alpha c'E^-1 c) is exact; the sup over t is taken on a grid of step
+    dt and alpha is multiplied by `safety` (numerical). With the terminal condition, x'Ex is non-increasing at
+    the ends of the phases, so the terminal set is invariant under the terminal law for any holding times.
+    """
+    A, B = _single_mode(prob)
+    n, m = A.shape[0], B.shape[1]
+    Einv = np.linalg.inv(E)
+    alphas = {}
+    ulim = np.minimum(np.abs(prob.u_lb), np.abs(prob.u_ub))
+    for i in range(m):
+        q = K[i] @ Einv @ K[i]
+        if q > 0:
+            alphas[f'u{i + 1}'] = ulim[i] ** 2 / q
+    if prob.state_ub is not None:
+        lim = np.minimum(np.abs(prob.state_lb), np.abs(prob.state_ub))
+        Z = np.zeros((n + m, n + m))
+        Z[:n, :n], Z[:n, n:] = A, B
+        step = scipy_expm(Z * dt)
+        Mt = np.eye(n + m)
+        worst = np.zeros(n)
+        for _ in range(int(np.ceil(prob.delta_max / dt)) + 1):
+            PK = Mt[:n, :n] + Mt[:n, n:] @ K                      # x(t) = PK x for u = Kx held
+            worst = np.maximum(worst, np.einsum('ji,jk,ki->i', PK.T, Einv, PK.T))
+            Mt = step @ Mt
+        for k in range(n):
+            alphas[f'x{k + 1}'] = lim[k] ** 2 / worst[k]
+    which = min(alphas, key=alphas.get)
+    return dict(alpha=safety * float(alphas[which]), active=which, **{f'alpha_{k}': float(v) for k, v in alphas.items()})
+
+
+def scipy_expm(Mx):
+    import scipy.linalg as sl
+    return sl.expm(Mx)

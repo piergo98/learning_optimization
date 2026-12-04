@@ -42,10 +42,17 @@ def shift_plan(prob: CLQRProblem, ocp: CLQRTorch, x: torch.Tensor, u: torch.Tens
 
 
 def terminal_plan(prob: CLQRProblem, ocp: CLQRTorch, x: torch.Tensor, d: torch.Tensor) -> Plan:
-    """Terminal law on every interval of the grid d. Only implemented for K_term = 0 (open loop, u = 0)."""
-    if not np.allclose(prob.K_term, 0):
-        raise NotImplementedError("terminal_plan needs a closed-loop rollout for K_term != 0")
-    return torch.zeros(x.shape[0], prob.N, prob.m, dtype=d.dtype, device=d.device), d
+    """Terminal law u_i = K_term x_i (sample and hold) on every interval of the grid d (sequential rollout)."""
+    if np.allclose(prob.K_term, 0):
+        return torch.zeros(x.shape[0], prob.N, prob.m, dtype=d.dtype, device=d.device), d
+    K = torch.as_tensor(prob.K_term, dtype=d.dtype, device=d.device)
+    Phi, Gam = ocp.phase_matrices(d)[:2]                                  # (B, N, n, n), (B, N, n, m)
+    xi, us = x.to(d.dtype), []
+    for i in range(prob.N):
+        ui = xi @ K.T
+        us.append(ui)
+        xi = (Phi[:, i] @ xi[..., None] + Gam[:, i] @ ui[..., None])[..., 0]
+    return torch.stack(us, 1), d
 
 
 def simulate(prob: CLQRProblem, x0: np.ndarray, candidate: Optional[Callable[[torch.Tensor], Plan]],
