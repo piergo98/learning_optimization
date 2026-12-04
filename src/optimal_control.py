@@ -82,7 +82,8 @@ TERMINAL_CHOICES = ("care", "lyapunov")
 
 
 def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min: float = 1e-8,
-                       terminal: str = "care") -> CLQRProblem:
+                       terminal: str = "care", u_max: float = 1.0,
+                       x2_limit: Optional[float] = None) -> CLQRProblem:
     """Sec. V-C of the Paper, with the bounds used by OCSLC/examples/stable_sys_benchmark.py.
 
     Defaults reproduce the Paper / OCSLC problem. Options for the Working note (report.tex, decisions.md):
@@ -92,6 +93,8 @@ def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min
                  'lyapunov' -> E solves A'E + EA + Q = 0, K_term = 0. Valid because A is Hurwitz; satisfies
                               the terminal condition with equality for every delta (src/terminal.py).
     delta_max defaults to T/10 (OCSLC). Note: with N <= 10 that box forces/blocks a uniform grid.
+    Step 5 (decisions.md, 2026-12-04; our choice, not the Paper's): u_max = 10, x2_limit = 3.5 gives |u| <= 10
+    and |x2| <= 3.5 (other states keep the never-active +-100 box). Defaults: |u| <= 1, +-100 box (Paper/OCSLC).
     """
     A = np.array([[-0.1, 0, 0], [0, -2, -6.25], [0, 4, 0]])
     B = np.array([[0.25], [2], [0]])
@@ -107,15 +110,18 @@ def pannocchia_problem(N: int = 40, delta_max: Optional[float] = None, delta_min
     else:
         raise ValueError(f"terminal must be one of {TERMINAL_CHOICES}")
     T = 10.0
+    state_ub = 100 * np.ones(3)
+    if x2_limit is not None:
+        state_ub[1] = x2_limit
     return CLQRProblem(
         A=[A], B=[B], Q=Q, R=R, E=E, T=T, N=N,
-        u_lb=-1.0, u_ub=1.0, delta_min=delta_min, delta_max=T / 10 if delta_max is None else delta_max,
+        u_lb=-u_max, u_ub=u_max, delta_min=delta_min, delta_max=T / 10 if delta_max is None else delta_max,
         terminal=terminal, K_term=K_term,
         name="pannocchia",
         x0_ref=np.array([1.3440, -4.5850, 5.6470]),
         # Training distribution: axis-aligned box containing the Paper's x0 with margin (decisions.md).
         x0_box=(np.array([-2.0, -6.0, -6.0]), np.array([2.0, 6.0, 6.0])),
-        state_lb=-100 * np.ones(3), state_ub=100 * np.ones(3),
+        state_lb=-state_ub, state_ub=state_ub,
     )
 
 

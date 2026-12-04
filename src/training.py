@@ -1252,7 +1252,8 @@ def build_network(meta: Dict) -> "SwiLinNN":
     """Rebuild a SwiLinNN from the metadata saved next to a checkpoint (see train_pannocchia)."""
     # Old checkpoints have no 'terminal' key: they were trained on the Paper problem (CARE terminal cost).
     prob = pannocchia_problem(meta['N'], delta_max=meta.get('delta_max'),
-                              delta_min=meta.get('delta_min', 1e-8), terminal=meta.get('terminal', 'care'))
+                              delta_min=meta.get('delta_min', 1e-8), terminal=meta.get('terminal', 'care'),
+                              u_max=meta.get('u_max', 1.0), x2_limit=meta.get('x2_limit'))
     return SwiLinNN(layer_sizes=meta['layer_sizes'], n_phases=meta['N'], activation=meta['activation'],
                     problem=prob, zero_u_at_origin=meta.get('zero_u_at_origin', False),
                     lipschitz_gamma=meta.get('lipschitz_gamma'), decoder=meta.get('decoder_kind', 'tanh'))

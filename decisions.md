@@ -756,3 +756,30 @@ with optimized durations may differ. Script `benchmarks/step5_setting.py` (+ scr
   Binding states lie near the edge of X0, which is not box-shaped, so a certified box loses most of them.
 - Open choice for the user: certified box (clean "every state in the box admits valid inputs", little binding)
   vs box ∩ X0 with per-state membership test (exact characterization, convex, 19–30 % binding).
+- **Decided (user, 2026-12-04):** option A. Setting for step 5: |u| ≤ 10, |x2| ≤ 3.5 (our choice, not the
+  Paper's); starting states = box ∩ X0, i.e. **training/validation data only where a valid solution exists**
+  (membership test on the uniform grid, with the same constraint rows and margin as the network).
+
+## 2026-12-04 — Step 5.1 done: continuous-time state-limit rows (`src/constraints.py`, `tests/test_constraints.py`)
+
+- `pannocchia_problem(..., u_max=10, x2_limit=3.5)` (defaults unchanged: |u| ≤ 1, ±100 box); `build_network`
+  reads `u_max`, `x2_limit` from the checkpoint json (train_pannocchia must still write them: step 5.5).
+- `StateConstraints(prob, n_check)`: for fixed δ, rows G(δ, x0) u ≤ r(δ, x0), batched torch float64,
+  differentiable in δ and x0 (autograd through matrix_exp; gradcheck passes). Checks at n_check points per phase
+  + margin: interior sub-intervals max(f(a), f(b)) + Mτ²/8; first sub-interval (starts at x0, cannot be
+  tightened) by a Taylor row f(0) + τ f'(0) + Mτ²/2 ≤ limit. Curvature bound M from x'' = A(Ax + Bu) with
+  |x_k| bounded by its own limit for limited coordinates (self-consistency argument, valid when
+  ρ(K)τ²/2 < 1, checked in the constructor; it refused n_check = 2) and by a numerical reachable bound X_k for
+  the others (fine grid + 5 % safety: the one non-rigorous ingredient). Only coordinates that can reach their
+  limit get rows: here only x2 (X = 28.4, 21.4, 18.7 vs ±100, ±3.5, ±100).
+- Numbers (|u| ≤ 10, |x2| ≤ 3.5): M = 347; margin for a phase of 0.25 / 0.5 / 1 s: 0.027 / 0.11 / 0.43 with
+  n_check = 10, 0.007 / 0.027 / 0.11 with n_check = 20. Rows: 2(40·n_check + 1) (802 for 10).
+  Conservativeness in practice: plans pushed to the limit by a linear program (8 each) reach a dense peak
+  |x2| of 3.478–3.500 (n_check 10) and 3.499–3.500 (n_check 20), never above 3.5.
+- Tests: check states vs ODE integration; rows vs cheap rollout (2e-15); vertex plans of the rows densely
+  checked (|x2(t)| ≤ 3.5 + 1e-9 at 400 points per phase, curvature ≤ M); gradients vs finite differences;
+  membership examples. Full suite 55 passed.
+- `feasible_on_grid` / `sample_feasible_states`: dataset = box ∩ X0 on the uniform grid with the same rows
+  (one linear program per state, 3.5 ms with n_check 10, 6.8 ms with 20). Acceptance 58 % (proxy without margin
+  was 59.8 %).
+- n_check not fixed yet (10 vs 20): to be decided with the online timing of step 5.4 (rows double with 20).
