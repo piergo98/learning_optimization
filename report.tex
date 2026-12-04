@@ -8,6 +8,7 @@
 \usepackage{enumitem}
 \usepackage[ruled,vlined,linesnumbered]{algorithm2e}
 \usepackage{xcolor}
+\usepackage{graphicx}
 \usepackage[most]{tcolorbox}
 \usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
 \usepackage{cleveref}
@@ -56,6 +57,7 @@
 \begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=2pt]
 \item \emph{Model-based MPC} (\Cref{sec:mpc}): receding-horizon use of the non-uniform-grid CLQR, with terminal ingredients that are robust to the interval length and a warm-start acceptance rule. This gives recursive feasibility and exponential stability \emph{without requiring the global optimum} of the nonconvex problem.
 \item \emph{Learned policy} (\Cref{sec:nn}): an MLP of Lipschitz-bounded (sandwich/LipKernel) layers followed by a nonexpansive projection, trained by minimizing the analytic cost (no labels).
+\item \emph{Hard state constraints} (\Cref{sec:state}): continuous-time state limits as linear rows with a rigorous margin, and a projection output layer that is the identity on valid plans, so the network can still represent every valid plan; tested on Pannocchia's system with $|x_2|\le3.5$.
 \item \emph{Certificate for the learned policy} (\Cref{sec:cert}): the cost of the network's own plan is used as Lyapunov candidate, and a finite-grid check is made rigorous by the imposed Lipschitz bound. The Lipschitz constant of the MPC solution map is never needed.
 \end{enumerate}
 \textbf{Corrections and checks.} The input gradient in~\cite[Thm.~2]{gori2026} holds only for diagonal $R$ (\Cref{rem:Rkk}). The CNN machinery of~\cite{pauli2026lipkernel} is not needed: for an MLP it reduces to the sandwich layers of~\cite{wang2023direct} (\Cref{sec:lipcheck}).
@@ -314,6 +316,95 @@ If the certificate cannot be completed, a deterministic guarantee is still avail
 \end{remark}
 
 %=====================================================================
+\section{Hard state constraints inside the network: projection output layer}\label{sec:state}
+%=====================================================================
+This section adds hard state constraints to the learned policy while keeping a single network for the whole plan $z=(u,\delta)$ and training on the analytic cost. The constraints are met by construction, through an output layer that is the identity on valid plans. Everything below is implemented and tested (\texttt{src/constraints.py}, \texttt{src/step5\_layers.py}, \texttt{src/train\_step5.py}); numbers are from \texttt{decisions.md} (2026-12-04).
+
+\subsection{Setting}
+Pannocchia's system of~\cite[Sec.~V-C]{gori2026}, $N=40$, $T=10$, $\delta\in[\dmin,\dmax]=[0.01,1]$, with two changes chosen so that the state limits actually matter (our choice, not the Paper's): input limit $|u|\le10$ and state limit $|x_2|\le3.5$. With the original input limit $|u|\le1$, or if every state of the training box had to admit a valid plan, the state limit almost never changes the optimal plan (input authority too small; worst-case corners force the limit far from ordinary trajectories). Starting states are restricted to $\mathcal X_0=\text{box}\cap\{x_0:\ \text{a valid plan exists on the uniform grid}\}$ (one linear program per state; $\mathcal X_0$ is convex). About $57\,\%$ of the box belongs to $\mathcal X_0$, and on the uniform-grid proxy the state limit changes the optimal plan for about $29\,\%$ of those states. Training, validation and test sets: $20000$, $2000$, $500$ states of $\mathcal X_0$.
+
+\subsection{Constraints in continuous time, for fixed durations}
+For fixed $\delta$ and $x_0$ the states are affine in $u$, so the state limit becomes linear rows $G(\delta,x_0)\,u\le r(\delta,x_0)$. Each phase of length $\delta_j$ is split into $n_c$ sub-intervals of length $\tau=\delta_j/n_c$; the limit is imposed at the end points with the margin
+\begin{equation}\label{eq:margin}
+\max\big(f(t_a),f(t_b)\big)+\tfrac18M\tau^2\le \bar x_2,\qquad M\ge\sup|\ddot x_2|,
+\end{equation}
+which guarantees the limit at every time in the sub-interval (a function with $|f''|\le M$ exceeds the larger end value by at most $M\tau^2/8$). The curvature bound $M$ comes from $\ddot x=A(Ax+Bu)$, with $|x_2|$ bounded by its own limit (self-consistent when $\rho(K)\tau^2/8<1$, checked) and the other coordinates by a numerically computed reachable bound (grid plus $5\,\%$ safety; the one ingredient that is not rigorous). The same rule is used at $x_0$ (row $x_{0,2}+m_0\le\bar x_2$), which makes the tightened problem invariant under the shift~\eqref{eq:shift}. Here $M=347$, and with $n_c=10$ the margin is $0.027$ for a phase of $0.25$\,s. Plans pushed onto the rows reach $|x_2|\in[3.478,3.500]$ when checked densely, never above the limit. Rows and their Jacobians in $\delta$ are computed in closed form ($12$\,ms for $802$ rows).
+
+This replaces the conservative tightening of \Cref{rem:intersample} by a much sharper, phase-length dependent one.
+
+\paragraph{Terminal ingredients that do not rely on stability.} The gain $K$ and the matrix $E$ solve~\eqref{eq:LMI} on a grid of $60$ holding times in $[\dmin,\dmax]$ (strict margin $10^{-4}\delta$), with $\mathrm{tr}(E)$ minimized. A small interior-point solver was written for this, since no semidefinite solver was available. Result: $K=[-1.028,\,-0.011,\,0.411]$, eigenvalues of $E$ $0.39/0.65/1.74$. The level $\alpha=3.92$ of $\Xf=\{x^\top Ex\le\alpha\}$ is the largest for which a terminal phase of any admissible length, with $u=Kx$ held, meets the rows~\eqref{eq:margin}. The same design works for an unstable variant of the system. As in \Cref{ass:terminal}, the condition is checked on a fine grid of holding times ($2000$--$4000$ points), which is not a proof for the continuum.
+
+For fixed $\delta$, the set of valid inputs
+\begin{equation}\label{eq:S}
+S(x_0,\delta)=\big\{u\in\cU^N:\ G(\delta,x_0)u\le r(\delta,x_0),\ x_N(u)^\top E\,x_N(u)\le\alpha\big\}
+\end{equation}
+is convex (linear rows and an ellipsoid). The joint set in $(u,\delta)$ is not.
+
+\subsection{Output layer}
+The network outputs raw values $(a,b)\in\R^{Nm}\times\R^N$. The plan is
+\begin{equation}\label{eq:chain}
+\delta=\Pi_\Delta(b),\qquad \delta\leftarrow \mathcal G(\delta)\ \text{(only if $S(x_0,\delta)=\emptyset$)},\qquad u=\Pi_{S(x_0,\delta)}(a)=\arg\min_{v\in S(x_0,\delta)}\tfrac12\|v-a\|^2 .
+\end{equation}
+$\Pi_\Delta$ is the capped-simplex projection of \Cref{sec:nn}. The duration guard $\mathcal G$ moves $\delta$ along the segment toward the uniform grid $\delta_c$ (bisection on $\lambda$ in $\delta_c+\lambda(\delta-\delta_c)$); $\lambda=0$ is valid for every $x_0\in\mathcal X_0$ by construction of $\mathcal X_0$. The projection is a quadratic program with $40$ variables and $802$ rows, solved by an active-set method (qpOASES); the ellipsoid is handled by a scalar search on its multiplier.
+
+\paragraph{Analytic gradient through the layer.} The cost gradient (\Cref{sec:grad}) is propagated through $\Pi_S$ by implicit differentiation of its optimality conditions: on the active set, $u$ is an affine function of $(a,r)$ and the rows depend smoothly on $(\delta,x_0)$, so $\partial u/\partial a$, $\partial u/\partial\delta$ are available in closed form (implemented as one Newton step on the optimality conditions, which reproduces the exact derivative). Checked against finite differences. In training an elastic version is used (a slack $t\ge0$ added to every row, penalty $\rho t$ with $\rho=10^4$, plus a loss term $w_t\,t$), so that plans whose durations leave no valid input still give a gradient; at evaluation the exact projection and the guard are used.
+
+\paragraph{What the layer does not take away.} Both projections in~\eqref{eq:chain} are the identity on their target sets, and the guard is inactive when $S\neq\emptyset$. Hence every valid plan $(u^\star,\delta^\star)$ is an output of the layer (raw output $a=u^\star$, $b=\delta^\star$). For fixed $\delta$, $\Pi_S$ is nonexpansive: $\|\Pi_S(a)-u^\star\|\le\|a-u^\star\|$ for every $u^\star\in S$.
+
+\begin{proposition}[Approximation of valid policies, argument]\label{prop:approx}
+Let $\pi^\star=(u^\star,\delta^\star)$ be a continuous policy on a compact set of starting states, valid for the tightened constraints, and assume $S(x_0,\delta^\star(x_0))$ has an interior point for every $x_0$ (Slater). Then for every $\varepsilon>0$ there is a network whose layered output~\eqref{eq:chain} is valid at every $x_0$ and within $\varepsilon$ of $\pi^\star$ uniformly.
+\end{proposition}
+\begin{proof}[Sketch]
+Approximate $\pi^\star$ with the raw output (universal approximation). $\Pi_\Delta$ is nonexpansive and the identity at $\delta^\star$. Under Slater, $\delta\mapsto S(x_0,\delta)$ is continuous (in the Hausdorff sense) near $\delta^\star$, so $S(x_0,\delta)\neq\emptyset$ for small duration errors and $\Pi_{S(x_0,\delta)}(a)$ is close to $\Pi_{S(x_0,\delta^\star)}(u^\star)=u^\star$; compactness makes the bounds uniform.
+\end{proof}
+Limits of this statement: (i) the optimal policy can jump between local minima in $\delta$, and then no continuous map approximates it uniformly, with or without the layer; (ii) where $S$ has no interior, small duration errors can trigger the guard; (iii) ``valid'' refers to the tightened constraints~\eqref{eq:margin}, slightly conservative with respect to the exact continuous-time limit, the gap shrinking with $n_c$; (iv) existence, not a training guarantee. The proposition is an argument written for this note; a full proof is still to be written.
+
+\paragraph{Alternative tested: gauge map.} The gauge map sends $z=\mathrm{clip}(a/\bar u,-1,1)$ to $u=c+\frac{\|z\|_\infty}{\gamma(z)}z$, where $c$ is the analytic centre of $S$ and $\gamma(z)$ the gauge of $S-c$ along $z$. It is also valid by construction and differentiable, but it always moves the output (it is not the identity on $S$), it needs an interior point of $S$, and the optimum, which lies on the limits, is reached only for raw outputs on the edge of the cube.
+
+\subsection{Training and closed loop}
+Plain $\tanh$ MLP $3\times256$ (not Lipschitz-bounded in this step), output with $u=0$ at the origin. Loss: mean of $J/(\tfrac12x_0^\top Ex_0)$ over the training states, analytic gradient. Pretraining without the layer ($1500$ epochs, CPU, $40$\,min) gives relative cost $0.638$ but only $75\,\%$ valid plans; then fine-tuning through each layer: projection (150 epochs of 4000 states), gauge (100 epochs), and, as a baseline, a penalty on the rows and the terminal set (300 epochs). In closed loop the network plan is used inside the warm-start acceptance scheme of \Cref{sec:mpc}: applied if it passes an independent validity check and $J\le J(z^+_k)$, otherwise the shifted plan~\eqref{eq:shift}, which is valid by the shift invariance of the rows. Recursive feasibility and the decrease~\eqref{eq:decrease} therefore hold whatever the network outputs. Online budget: $\dmin=10$\,ms, the shortest phase the next plan may choose.
+
+\subsection{Results}
+\begin{center}\small
+\begin{tabular}{lccccc}
+\toprule
+ & valid plans & gap to solver & time per plan & accepted & max $|x_2|$\\
+ & (500 test) & mean / max (100) & mean / 99\,\% & in closed loop & closed loop\\
+\midrule
+projection & 500/500 & $-1.3\,\%$ / $+0.2\,\%$ & 6.7 / 7.5 ms & 96\,\% & 3.4994\\
+gauge & 500/500 & $+0.6\,\%$ / $+10.4\,\%$ & 10.5 / 13.3 ms & 39\,\% & 3.492\\
+penalty only & 499/500 & $-0.7\,\%$ / $+2.7\,\%$ & 1.2 / 1.3 ms & 98\,\% & 3.481\\
+\bottomrule
+\end{tabular}
+\end{center}
+The solver reference is SLSQP on the same constraints, started from the uniform-grid quadratic program; negative gaps mean that it stops at local minima. Closed loop: 30 test states, 8\,s; the state limit is checked at 20 points per applied phase; the decrease holds at every step up to rounding ($10^{-12}$). Timings are for one state, one thread, Python prototype; the projection exceeded the budget once in closed loop ($17$\,ms).
+
+To measure the distance from the optimum, the solver was restarted from 8 different plans (uniform grid, the three network plans, 4 random duration vectors) on three states where the limit is active; the cheapest result is called the \emph{best known optimum} (not certified global):
+\begin{center}\small
+\begin{tabular}{lccccc}
+\toprule
+$x_0$ & best known & solver from uniform grid & projection & gauge & penalty\\
+\midrule
+$(0.55,-2.76,-5.51)$ & 7.381 & $+2.6\,\%$ & $+0.9\,\%$ & $+4.6\,\%$ & $+2.5\,\%$\\
+$(-0.80,-0.93,-5.66)$ & 8.132 & $+1.9\,\%$ & $+0.8\,\%$ & $+5.7\,\%$ & $+3.3\,\%$\\
+$(0.46,-1.40,5.97)$ & 7.735 & $+6.5\,\%$ & $+0.7\,\%$ & $+4.2\,\%$ & $+4.0\,\%$\\
+\bottomrule
+\end{tabular}
+\end{center}
+In all three cases the best known optimum was found by starting the solver at a network plan.
+
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/step5_eval/plots/open_loop_zoom.png}
+\caption{Open loop (first plan, no replanning), first 3\,s of the 10\,s horizon: best known optimum, solver from the uniform grid, projection network. Dashed grey: $|x_2|=3.5$.}\label{fig:ol}
+\end{figure}
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/step5_eval/plots/closed_loop_zoom.png}
+\caption{Closed loop, first 2.5\,s: solver with and without the state limit, projection network with the acceptance rule. Costs are realized over 8\,s.}\label{fig:cl}
+\end{figure}
+
+\paragraph{Choice.} The projection is retained: identity on valid plans (\Cref{prop:approx}), exact derivative for the analytic-gradient training, within $1\,\%$ of the best known optimum on the checked states, within the time budget on the test states, and accepted by the outer rule in $96\,\%$ of the closed-loop steps. The gauge stays as a comparison. Open points: validity over all of $\mathcal X_0$ is by construction of the layer but has been checked only on samples (the guard never triggered on test states); the timing outlier; the networks choose very short first phases (often close to $\dmin$), not yet explained.
+
+%=====================================================================
 \section{Positioning with respect to the literature}\label{sec:review}
 %=====================================================================
 \begin{itemize}[itemsep=2pt]
@@ -339,7 +430,8 @@ Warm-start acceptance & No global optimum needed; solver failures are harmless &
 Hard node constraints & Constraint satisfaction; standard MPC proof & Inter-sample tightening; feasible set depends on $x$\\
 Lipschitz-bounded MLP~\eqref{eq:sandwich} & Unconstrained training; bound valid at all times; enables the certificate; better generalization & Lower expressivity; cannot follow MPC jumps; $\rho$ must be tuned\\
 Projection output layer & Input and grid constraints exact; Lipschitz bound preserved & Zero gradients at active bounds; one bisection per evaluation\\
-Training on analytic $J$ (no labels) & Avoids inconsistent labels; same $J$ everywhere; exact gradients & Nonconvex training; state constraints only through penalties; depends on the sampling distribution\\
+Projection onto $S(x_0,\delta)$ (state limits) & State limits and terminal set met by construction; identity on valid plans; exact implicit derivative & One quadratic program per evaluation (6.7 ms here); no gradient beyond active limits; duration guard needed when $S=\emptyset$\\
+Training on analytic $J$ (no labels) & Avoids inconsistent labels; same $J$ everywhere; exact gradients & Nonconvex training; depends on the sampling distribution\\
 Finite-grid certificate & Deterministic guarantee for the bare network & Cost exponential in $n$; conservative constants; verification only after training\\
 Safety-filter fallback & Guarantee regardless of training quality & Online cost evaluation ($\approx N$ exponentials) and memory\\
 \bottomrule
@@ -354,6 +446,7 @@ Safety-filter fallback & Guarantee regardless of training quality & Online cost 
 \item \textbf{Size of the constants.} For unstable $A$, $\|e^{At}\|$ makes $L_{J,x}$ very large (about $e^{23}$ for the cart--pole with $T=5$). Use weighted norms, local per-cell constants, and possibly a shorter $T$ with a stronger terminal cost.
 \item \textbf{Implementation.} Write the cost block as a custom VJP with~\eqref{eq:gdelta}--\eqref{eq:xsens} (with the correction of \Cref{rem:Rkk}) inside a JAX/PyTorch sandwich MLP; then run \Cref{alg:tvr} with a sweep over $\rho$.
 \item \textbf{Baselines.} Online MPC (\Cref{sec:mpc}); uniform grid; imitation-trained Lipschitz network; unconstrained MLP. Metrics: cost gap, certified region $\Omega_\beta$, verification time, online time.
+\item \textbf{State constraints (\Cref{sec:state}).} Explain the short first phases; worst-case online time and the timing outlier; best known optimum on $\sim100$ test states; longer closed-loop validation on a few hundred states; states at the border of $\mathcal X_0$ (guard); $n_c=10$ vs $20$; full proof of \Cref{prop:approx}; an unstable benchmark (cart--pole) to show that nothing relies on stability.
 \item \textbf{Extensions (beyond this note).} Robustness to model mismatch; Youla-type architectures that are stable by construction; continuous-time path constraints without tightening.
 \end{enumerate}
 
