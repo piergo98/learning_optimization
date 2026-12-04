@@ -727,3 +727,32 @@ online effort compatible with real time.
   5.4 layers (projection, gauge, guard) tested + timed + memory measured; 5.5 training (pretrain with penalties,
   fine-tune through each layer; baseline penalties + filter); 5.6 online closed loop with deadline + statistical
   validation; 5.7 cart-pole.
+
+## 2026-12-04 — Step 5.0: choosing the setting (uniform-grid proxy)
+
+All numbers on the uniform reference grid (40 × 0.25 s), where the problem in u is a convex quadratic program
+(qpOASES via CasADi); state limits checked at 10 points per phase, no between-points margin yet; "binding" =
+the input-limited optimum without state limits violates the limit; sampled (300–400 states). Proxy only: plans
+with optimized durations may differ. Script `benchmarks/step5_setting.py` (+ scratchpad variants).
+- **Whole training box valid ⇒ the limits almost never bind.** Symmetric limits on x2, x3 or both, set at the
+  corner-test minimum + 0.25: binding 0 % for |u| ≤ 1, 3, 5, 10 (one case 0.3 %). Search over 300 one-sided
+  limits a'x ≤ b (b = corner minimum + 0.1): best 1.0 % (|u| ≤ 10, a = ±e1). Reason: the worst-case corners
+  force the limit up to where ordinary optimal trajectories never go. Terminal set (K = 0, largest level inside
+  the limits) never active in any setting.
+- **Initial set = box ∩ X0**, X0 = starting states that can meet the limits on the uniform grid (one linear program
+  each; convex): binding within X0 is low for |u| ≤ 1 (≤ 0.7 %) and |u| ≤ 5 (≤ 8.8 %), but meaningful for
+  |u| ≤ 10 with an x2 limit:
+
+  | |u| ≤ | limit | box in X0 | binding within X0 | cost increase median / max |
+  |---|---|---|---|---|
+  | 10 | |x2| ≤ 3.0 | 49.8 % | 39.7 % | +7.9 / +52.5 % |
+  | 10 | |x2| ≤ 3.5 | 59.8 % | 29.3 % | +3.6 / +31.8 % |
+  | 10 | |x2| ≤ 4.0 | 70.2 % | 18.5 % | +2.8 / +26.6 % |
+
+  |u| ≤ 20 gives the same numbers (±1 %). Adding |x3| ≤ 5 lowers binding to ~3.5 % (it removes the states where
+  x2 overshoots).
+- **Smaller certified box** (x1 ∈ [−2, 2], x2 ∈ [−L, L], x3 ∈ [−s, s], largest s whose corners meet the limit with
+  margin 0.05), |u| ≤ 10: L = 3.5 → s = 4.17, binding 6.0 % (cost +0.4 / +9.1 %); L = 4 → s = 4.35, binding 2.2 %.
+  Binding states lie near the edge of X0, which is not box-shaped, so a certified box loses most of them.
+- Open choice for the user: certified box (clean "every state in the box admits valid inputs", little binding)
+  vs box ∩ X0 with per-state membership test (exact characterization, convex, 19–30 % binding).
