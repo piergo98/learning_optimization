@@ -667,3 +667,63 @@ Findings:
 - **Next (tomorrow):** step 5, state constraints on Pannocchia's system: choose active state limits, gauge on u
   with durations from the network (entries above), stability filter with feasibility check, baseline
   penalties + check only; then the cart-pole (terminal ingredients for an unstable system are a known gap).
+
+## 2026-12-04 — Step 5 groundwork: state limits on Pannocchia's system (measurements, no code yet)
+
+Throw-away scripts (scratchpad), network `clip30_dec_w1`, sampled unless stated.
+- Network plans from the box reach |x2| ≤ 6.4, |x3| ≤ 7.2 at the phase boundaries (box half-widths 6, 6).
+- **Little input authority.** Linear programs (|u| ≤ 1, uniform 40 × 0.25 s grid, limit checked every
+  0.025 s): the input can lower the peak of |x3| below the free motion by median 0.028, max 0.39 (300 states);
+  |x2|: median 0.25, max 0.30. With |u| ≤ 10: x3 median 0.12 / max 2.0, x2 median 1.1 / max 3.0. So with
+  |u| ≤ 1 a state limit is either inactive or infeasible except in a thin band: a weak test of any hard-constraint layer.
+- |x3| ≤ 6 (continuous time): no valid input from 5.3 % of the box (600 states). With the network's own
+  durations the input set is non-empty for the same 94.7 %; among those, zero plan violates 1/568 (worst −0.014),
+  saturated LQR plan 0/568 (smallest margin 0.020). The earlier "zero plan violates 4.4 %" counted mostly
+  states where nothing is feasible.
+- **Box certificate.** For fixed durations, the set of starting states from which the limits can be met is
+  convex (constraints linear in (x0, u)), so the whole box is feasible iff its 8 corners are (rigorous up to the
+  between-check-points margin). Uniform grid: needs |x3| limit > 7.39 and |x2| limit > 7.39 (check every 0.005 s).
+- Zero plan as gauge centre: valid only because A is Hurwitz and E is the Lyapunov solution (level sets of xᵀEx
+  invariant under free motion; the largest one inside |x3| ≤ 6 holds 67.5 % of the box). Not general: dropped
+  as a design ingredient (decided with the user). The same caveat applies to our terminal ingredients (K = 0).
+- **Gauge on u needs S(x0, δ) ≠ ∅ for the network's δ** (user's point, agreed). If it is empty, no u is valid
+  and the gauge has nothing to map onto. Existence of some good δ is not enough: a known strictly feasible
+  reference plan is needed, plus a rule that keeps δ where S has an interior. Options under discussion: see the
+  chat plan of 2026-12-04 (pull δ toward a reference grid; joint radial map; network for δ + quadratic program for u).
+- **Decided with the user (2026-12-04):** Pannocchia's system gets a larger input limit plus active state limits
+  (option (b); exact values from step 5.0, stated as our choice, not the Paper's). One network must output the
+  whole plan (u, δ) (analytic gradients kept): "network for δ + quadratic program for u" is out of scope.
+  The zero reference plan is not general: not used. Next: compare the gauge with a differentiable projection
+  (predictive safety filter inside the network); proposal in the chat of 2026-12-04, awaiting confirmation.
+
+## 2026-12-04 — Step 5: method decided (with the user)
+
+Goal: one network outputs the whole plan (u, δ); constraints met by construction, transparently (the decoder
+can reach every valid plan, so the network can represent the optimal plan in principle); analytic gradients;
+online effort compatible with real time.
+- **Decoder = chain of maps.** (1) δ: projection onto the capped simplex (existing clip decoder). (2) Guard on
+  δ: if S(x0, δ) = {valid u for these durations} is empty, move δ toward a certified uniform grid δ_c
+  (δ_c + λ(δ_net − δ_c), bisection on λ; λ = 0 always works). Identity when S ≠ ∅, so it never blocks the optimum.
+  δ_c is certified for the whole box by the corner test (convexity in x0 for fixed durations). Training: elastic
+  slack + penalty instead of the guard. (3) u: **both** candidates, to be compared:
+  - *projection* (predictive safety filter inside the network): closest valid u; identity on valid outputs
+    (most transparent); derivative by implicit differentiation of the optimality conditions;
+  - *gauge*: centre = analytic centre of S(x0, δ) (continuous in x0, δ, needed for learnability; an LP centre can
+    jump); the centre's optimization cost is acceptable (user).
+  Not a control barrier function: those act on the current input only, need a barrier function (= a control
+  invariant set) and assume continuous input updates; the predictive filter uses the OCP's own constraints and
+  terminal set, consistent with the shifted-plan stability argument.
+- **State limits meaning:** checked at points inside every phase **plus a rigorous between-points margin**
+  (continuous-time safe, slightly conservative). The network then solves this tightened problem exactly in
+  principle; the solver baseline must use the same constraints.
+- **Online timing:** the next plan is computed during the current phase for the predicted next state. Budget =
+  **δ_min (10 ms) always**, not the current phase length, since the new plan may choose its own first phase as
+  short as δ_min (user). Deadline missed or failure → previous plan shifted forward (valid, no computation).
+- Limits of "exact in principle": the optimal plan can jump with x0 (non-convex in δ), so any continuous network
+  misses thin regions around jumps; gauge cannot reach optima where S has empty interior.
+- Plan: 5.0 setting (larger input limit, active state limits, box certified, limits binding on ≳ 20 % of
+  states, check terminal set activity); 5.1 constraint rows + margin, tested; 5.2 terminal ingredients without
+  relying on stability (gain valid for any hold in [δmin, δmax]); 5.3 solver baseline with the same constraints;
+  5.4 layers (projection, gauge, guard) tested + timed + memory measured; 5.5 training (pretrain with penalties,
+  fine-tune through each layer; baseline penalties + filter); 5.6 online closed loop with deadline + statistical
+  validation; 5.7 cart-pole.
