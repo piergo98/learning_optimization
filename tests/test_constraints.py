@@ -121,3 +121,23 @@ def test_feasible_on_grid_examples(setup):
     ok = feasible_on_grid(sc, np.array([[0.0, 0.0, 0.0], [0.0, 4.0, 0.0], [2.0, 3.4, 6.0], [1.0, -1.0, 1.0]]))
     # origin: yes; x2 = 4 > 3.5 at t = 0: no; corner pushing x2 up hard: no; mild state: yes
     assert ok.tolist() == [True, False, False, True]
+
+
+@pytest.mark.parametrize("n_check", [4, 10])
+def test_analytic_jacobians_match_autograd(n_check):
+    from torch.func import jacfwd
+    prob = pannocchia_problem(40, delta_min=0.01, terminal="lyapunov", u_max=10, x2_limit=3.5)
+    sc = StateConstraints(prob, n_check=n_check)
+    rng = np.random.default_rng(4)
+    B = 2
+    x0 = torch.tensor(rng.uniform(*prob.x0_box, (B, 3)))
+    # no clipping: equal neighbouring durations make max(m_i, m_i+1) a tie (autograd splits it 50/50 there)
+    delta = torch.tensor(prob.delta_min + (prob.T - prob.N * prob.delta_min) * rng.dirichlet(np.ones(prob.N) * 5, B))
+    assert float(delta.max()) < prob.delta_max
+    u = torch.tensor(rng.uniform(-10, 10, (B, prob.N, 1)))
+    v, Ju, Jd = sc.violation_and_jacobians(u, delta, x0)
+    torch.testing.assert_close(v, sc.violation(u, delta, x0), rtol=0, atol=1e-12)
+    torch.testing.assert_close(Ju, sc.rows(delta, x0)[0], rtol=0, atol=1e-12)
+    for b in range(B):
+        Jf = jacfwd(lambda dd: sc.violation(u[b:b + 1], dd[None], x0[b:b + 1])[0])(delta[b])
+        torch.testing.assert_close(Jd[b], Jf, rtol=0, atol=1e-10)

@@ -806,3 +806,30 @@ with optimized durations may differ. Script `benchmarks/step5_setting.py` (+ scr
   the sample-and-hold rollout for K ≠ 0. Tests: tests/test_terminal.py (11 passed).
 - Note: the step-5 problem is now `pannocchia_problem(40, delta_min=0.01, terminal='sampled', u_max=10,
   x2_limit=3.5)`: terminal cost and constraint differ from the Lyapunov variant used up to step 4.
+
+## 2026-12-04 — Step 5.1 revised (shift invariance) and step 5.3: solver baseline with the same constraints
+
+**Flaw found in my 5.1 rows, fixed.** The first sub-interval used a Taylor row (margin Mτ²/2, cannot tighten x0)
+while the others used max(f(a), f(b)) + Mτ²/8. That tightened problem is not shift-invariant: the tail of a valid
+plan could violate the new first-interval row, and the appended terminal phase was covered by the exact
+continuous-time terminal set but not by the row margins. So the shifted plan (the filter's fallback) was not
+guaranteed valid. Fix: one rule everywhere; the first point is x0 itself with row x0_j + m_0 ≤ limit (no u,
+depends on δ_0 only); the terminal level is recomputed so that from X_f the terminal phase meets the rows with
+margins for every holding time (`StateConstraints.terminal_level`, holding-time grid of 400, ×0.99):
+α = 3.92 (n_check 10) / 4.79 (n_check 20) vs 5.10 exact continuous-time. `sc.terminal_alpha` is the one used
+by solver, membership test and (later) the layers. Test: a solved plan shifted 8 times stays valid
+(`tests/test_constrained_solver.py::test_shifted_plan_stays_feasible`). Self-consistency condition now
+ρ(K)τ²/8 < 1.
+- Analytic Jacobian of the rows in δ (`violation_and_jacobians`): moving the end of phase k shifts later states
+  by Ψ·(A x_{k+1} + B u_k); check points inside phase i move at rate s/ns; margins closed form. 12 ms for 802
+  rows (reverse-mode autograd 5.1 s, forward-mode 0.18 s); agrees with autograd to 1e-13 (test; at exact ties
+  max(m_i, m_{i+1}) autograd splits 50/50, the closed form takes one side — tests use tie-free durations).
+- Membership test now also requires ending in a box inscribed in X_f (linear, conservative).
+
+**Solver baseline** (`src/constrained_solver.py`): (1) uniform-grid quadratic program (qpOASES) as start;
+(2) SLSQP on (u, δ) with the exact cost + adjoint gradient, rows + analytic Jacobians, terminal ellipsoid;
+independent feasibility re-check of the result. OCSLC not used here: it constrains states only at phase ends and
+uses a Taylor exponential. Cold start: converges in ~450–480 iterations (~10 s); after 300 iterations the cost is
+within 2e-6 (relative) of the converged value. On 8 sampled states the optimized durations lower the cost by
+0.2–21 % vs the uniform grid, all plans valid (max state violation 6e-12). Local method: results depend on the
+start. Warm-started from the shifted plan in closed loop: ~5 iterations, ~0.2 s per step.
