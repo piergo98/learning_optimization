@@ -833,3 +833,24 @@ uses a Taylor exponential. Cold start: converges in ~450–480 iterations (~10 s
 within 2e-6 (relative) of the converged value. On 8 sampled states the optimized durations lower the cost by
 0.2–21 % vs the uniform grid, all plans valid (max state violation 6e-12). Local method: results depend on the
 start. Warm-started from the shifted plan in closed loop: ~5 iterations, ~0.2 s per step.
+
+## 2026-12-04 — Closed loop with the constrained solver (`benchmarks/step5_closed_loop.py`, results/step5_closed_loop)
+
+3 initial states (where the x2 limit binds), 8 s, solver warm-started from the shifted plan, filter (accept iff
+independently valid and J ≤ J(shifted)); x2 sampled 20× per applied phase (continuous time).
+
+| x0 | max |x2| with limit | without limit | realized cost with / without | steps | solver time per step |
+|---|---|---|---|---|---|
+| (0.55, −2.76, −5.51) | 3.486 | 3.870 | 7.571 / 7.481 (+1.2 %) | 33 | 0.10 s |
+| (−0.80, −0.93, −5.66) | 3.499 | 4.340 | 8.283 / 7.904 (+4.8 %) | 62 | 4.9 s |
+| (0.46, −1.40, 5.97) | 3.481 | 4.544 | 8.240 / 7.275 (+13.3 %) | 59 | 2.6 s |
+
+All solver plans accepted; decrease W_{k+1} ≤ W_k − ℓ_k holds at every step (worst +(-4e-13)…(-1e-10));
+realized cost = W₀ up to 3e-4. First phases go down to 0.03–0.04 s near the end of the transient. Solver time per
+step 0.1–4.9 s on average (SLSQP, Python): far from the 10 ms budget — the point of the network.
+
+Environment notes (2026-12-04): CUDA unusable in this session (`torch.cuda` "unknown error", nvidia-smi fine;
+needs a driver-module reload with sudo) → everything on CPU. `SwiLin` defaulted to device='cuda'
+unconditionally (broke `SwiLinNN` and `test_stat_validation`): now CUDA only if available. Thread
+oversubscription (load 45 on 32 cores; torch/BLAS start ~100 threads per process) made small linear algebra
+10–100× slower: run jobs with OMP/MKL/OPENBLAS_NUM_THREADS = 2–4 and torch.set_num_threads.

@@ -1,0 +1,118 @@
+{
+ "args": {
+  "t_final": 8.0,
+  "n_check": 10,
+  "out": "benchmarks/results/step5_closed_loop",
+  "x0": null
+ },
+ "runs": [
+  {
+   "variant": "limit",
+   "x0": [
+    0.55,
+    -2.76,
+    -5.51
+   ],
+   "steps": 33,
+   "wall": 10.642246684999918,
+   "max_abs_x2_dense": 3.4860324612888185,
+   "realized_cost": 7.570794795871904,
+   "W0": 7.570796840997042,
+   "accepted_share": 1.0,
+   "max_decrease_violation": -4.035437175223158e-13,
+   "solver_time_mean": 0.1048479186251825,
+   "nit_mean": 2.125,
+   "min_d0": 0.09111760926074149
+  },
+  {
+   "variant": "limit",
+   "x0": [
+    -0.8,
+    -0.93,
+    -5.66
+   ],
+   "steps": 62,
+   "wall": 312.4976061860016,
+   "max_abs_x2_dense": 3.4987553611183686,
+   "realized_cost": 8.283399190847142,
+   "W0": 8.283671968257925,
+   "accepted_share": 1.0,
+   "max_decrease_violation": -7.479794561504605e-11,
+   "solver_time_mean": 4.866087150131072,
+   "nit_mean": 73.73770491803279,
+   "min_d0": 0.038859984313657975
+  },
+  {
+   "variant": "limit",
+   "x0": [
+    0.46,
+    -1.4,
+    5.97
+   ],
+   "steps": 59,
+   "wall": 259.42585589900045,
+   "max_abs_x2_dense": 3.4806990519825534,
+   "realized_cost": 8.240220463549624,
+   "W0": 8.240505436394532,
+   "accepted_share": 1.0,
+   "max_decrease_violation": -9.457479244190381e-11,
+   "solver_time_mean": 2.555829650672265,
+   "nit_mean": 93.48275862068965,
+   "min_d0": 0.03750015618732103
+  },
+  {
+   "variant": "no_limit",
+   "x0": [
+    0.55,
+    -2.76,
+    -5.51
+   ],
+   "steps": 34,
+   "wall": 24.110473857001125,
+   "max_abs_x2_dense": 3.870402486875899,
+   "realized_cost": 7.480966845423717,
+   "W0": 7.480966925562413,
+   "accepted_share": 1.0,
+   "max_decrease_violation": -4.606664723378374e-14,
+   "solver_time_mean": 0.331017450030479,
+   "nit_mean": 1.0606060606060606,
+   "min_d0": 0.033321070558441426
+  },
+  {
+   "variant": "no_limit",
+   "x0": [
+    -0.8,
+    -0.93,
+    -5.66
+   ],
+   "steps": 58,
+   "wall": 259.5113761619996,
+   "max_abs_x2_dense": 4.339508926106646,
+   "realized_cost": 7.904472548474649,
+   "W0": 7.904658376808227,
+   "accepted_share": 1.0,
+   "max_decrease_violation": -9.54433754252193e-11,
+   "solver_time_mean": 3.8890982820877595,
+   "nit_mean": 69.14035087719299,
+   "min_d0": 0.033242672322847534
+  },
+  {
+   "variant": "no_limit",
+   "x0": [
+    0.46,
+    -1.4,
+    5.97
+   ],
+   "steps": 56,
+   "wall": 99.96148710600028,
+   "max_abs_x2_dense": 4.543527637234412,
+   "realized_cost": 7.275034346793138,
+   "W0": 7.275146631314306,
+   "accepted_share": 1.0,
+   "max_decrease_violation": -3.8713698913284134e-11,
+   "solver_time_mean": 1.3690532695998792,
+   "nit_mean": 57.43636363636364,
+   "min_d0": 0.03224751752380092
+  }
+ ]
+}

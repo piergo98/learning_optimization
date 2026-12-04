@@ -27,7 +27,7 @@ class SwiLin:
         auto=False, 
         propagation='exp', 
         plot="display", 
-        device='cuda'
+        device=None
     ) -> None:
         """
         Set up the SwiLin class
@@ -70,7 +70,9 @@ class SwiLin:
             raise ValueError("The plot method must be display, save, or none.")
         self.plot = plot
         
-        # Set device
+        # Set device (default: CUDA only if usable; it was hard-coded to 'cuda', which fails when CUDA is broken)
+        if device is None:
+            device = 'cuda' if torch.cuda.is_available() else 'cpu'
         self.device = torch.device(device)
         
         # Default dtype (will be updated based on input data)

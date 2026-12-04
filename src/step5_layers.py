@@ -161,10 +161,16 @@ def project(a: torch.Tensor, sd: SliceData, elastic: bool = False, rho: float = 
             ok.append(False)
             tvals.append(float('nan'))
             continue
-        outs.append(_implicit_projection(a[b], sd, b, s, elastic, rho, eps, act_tol))
+        w = _implicit_projection(a[b], sd, b, s, elastic, rho, eps, act_tol)
+        outs.append(w[:nu])
         ok.append(True)
-        tvals.append(s['t'])
-    return torch.stack(outs), dict(ok=torch.tensor(ok), t=torch.tensor(tvals, dtype=torch.float64))
+        tvals.append(w[nu] if elastic else torch.zeros((), dtype=torch.float64))
+    if elastic:
+        t = torch.stack([tv if torch.is_tensor(tv) else torch.tensor(tv, dtype=torch.float64) for tv in tvals])
+    else:
+        t = torch.tensor([0.0 if not torch.is_tensor(tv) and np.isnan(tv) else 0.0 for tv in tvals],
+                         dtype=torch.float64)
+    return torch.stack(outs), dict(ok=torch.tensor(ok), t=t)
 
 
 def _implicit_projection(a_b, sd, b, s, elastic, rho, eps, act_tol):
@@ -252,7 +258,7 @@ def _implicit_projection(a_b, sd, b, s, elastic, rho, eps, act_tol):
     Fval = F_of_z(z0, c, A_act, r_act, off_b, Q_b)
     step = Jp @ Fval
     z_out = z0 - step
-    return z_out[:nu]
+    return z_out[:nv]                      # u (and the elastic slack t, with its derivative)
 
 
 # ----------------------------------------------------------------------------------------------- gauge
