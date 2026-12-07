@@ -25,27 +25,49 @@ SOLVER = 'benchmarks/results/step5_closed_loop'
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('--index', type=int, required=True, help='starting state of the solver closed loop')
+    ap.add_argument('--index', type=int, default=None, help='starting state of the solver closed loop')
+    ap.add_argument('--test-range', type=int, nargs=2, default=None,
+                    help='instead: test states [a, b) of data/step5/states.npz; writes optimum_test_<a>_<b>.npz')
     ap.add_argument('--models', nargs='+', required=True)
     ap.add_argument('--n-random', type=int, default=4)
     ap.add_argument('--out', default='benchmarks/results/step5_eval')
     args = ap.parse_args(argv)
     warnings.filterwarnings('ignore')
     torch.set_num_threads(2)
+    if args.test_range is not None:
+        X = np.load('data/step5/states.npz')['test'][args.test_range[0]:args.test_range[1]]
+        recs = [best_known(x, args, k) for k, x in enumerate(X)]
+        keys = recs[0].keys()
+        np.savez(os.path.join(args.out, 'optimum_test_%d_%d.npz' % tuple(args.test_range)),
+                 **{k: np.array([r[k] for r in recs]) for k in keys})
+        return
     with open(os.path.join(SOLVER, 'summary.json')) as fh:
         x0 = np.array([r for r in json.load(fh)['runs'] if r['variant'] == 'limit'][args.index]['x0'])
+    np.savez(os.path.join(args.out, f'optimum_x{args.index}.npz'), **best_known(x0, args, args.index))
+
+
+_CACHE = {}
+
+
+def best_known(x0, args, seed):
+    """Multi-start solver at x0. Returns a dict of arrays/scalars (best plan, uniform-start plan, network plans)."""
+    if 'nets' not in _CACHE:
+        nets = []
+        for path in args.models:
+            net, meta = load(path)
+            nets.append((os.path.splitext(os.path.basename(path))[0], net, meta))
+        _CACHE['nets'] = nets
+        _CACHE['cs'] = ConstrainedSolver(nets[0][1].problem, n_check=nets[0][2]['n_check'])
+    cs = _CACHE['cs']
     starts = {'uniform grid': (None, None)}
     net_plans = {}
-    cs = None
-    for path in args.models:
-        net, meta = load(path)
-        cs = cs or ConstrainedSolver(net.problem, n_check=meta['n_check'])
+    for name, net, meta in _CACHE['nets']:
         u, d, _ = candidate_fn(net, cs.sc, meta['step5_layer'])(x0)
-        name = os.path.splitext(os.path.basename(path))[0]
         net_plans[name] = (u, d)
-        starts[f'network {name}'] = (u, d)
+        if np.all(np.isfinite(u)):
+            starts[f'network {name}'] = (u, d)
     p = cs.prob
-    rng = np.random.default_rng(args.index)
+    rng = np.random.default_rng(seed)
     for k in range(args.n_random):
         d = p.delta_min + (p.T - p.N * p.delta_min) * rng.dirichlet(np.ones(p.N) * 2)
         d = np.clip(d, p.delta_min, p.delta_max)
@@ -60,16 +82,16 @@ def main(argv=None):
         print(f"{name:22s} J={r['J']:.5f} valid={r['check']['ok']} success={r['success']} {r['time']:.1f}s", flush=True)
     valid = {k: r for k, r in res.items() if r['check']['ok']}
     best = min(valid, key=lambda k: valid[k]['J'])
-    print('best:', best, valid[best]['J'])
+    print('best:', best, valid[best]['J'], flush=True)
     out = dict(x0=x0, best_name=best, best_u=valid[best]['u'], best_delta=valid[best]['delta'],
                best_J=valid[best]['J'], uniform_u=res['uniform grid']['u'], uniform_delta=res['uniform grid']['delta'],
-               uniform_J=res['uniform grid']['J'], names=np.array(list(res)),
-               J_all=np.array([res[k]['J'] for k in res]), valid_all=np.array([res[k]['check']['ok'] for k in res]))
+               uniform_J=res['uniform grid']['J'])
     for name, (u, d) in net_plans.items():
         out[f'net_{name}_u'], out[f'net_{name}_delta'] = u, d
         out[f'net_{name}_J'] = float(cs.ocp.cost(torch.tensor(u[None]), torch.tensor(d[None]),
-                                                 torch.tensor(x0[None]))[0])
-    np.savez(os.path.join(args.out, f'optimum_x{args.index}.npz'), **out)
+                                                 torch.tensor(x0[None]))[0]) if np.all(np.isfinite(u)) else np.nan
+        out[f'net_{name}_valid'] = bool(np.all(np.isfinite(u))) and cs.check_plan(u, d, x0, tol=1e-8)['ok']
+    return out
 
 
 if __name__ == '__main__':

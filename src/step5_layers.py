@@ -444,21 +444,29 @@ def feasible(sc: StateConstraints, delta: torch.Tensor, x0: torch.Tensor, need_i
         return torch.tensor(out)
 
 
-def guard(sc: StateConstraints, delta: torch.Tensor, x0: torch.Tensor, need_interior: bool, iters: int = 10):
-    """Durations with a valid (interior) input set: unchanged where feasible, else pulled toward the uniform grid
-    by bisection on lam. Returns (delta_g, lam (B,)). No gradient through the pulled rows."""
+def guard(sc: StateConstraints, delta: torch.Tensor, x0: torch.Tensor, need_interior: bool, iters: int = 10,
+          anchor: torch.Tensor = None):
+    """Durations with a valid (interior) input set: unchanged where feasible, else pulled toward an anchor by
+    bisection on lam. Returns (delta_g, lam (B,)). No gradient through the pulled rows.
+
+    anchor (B, N): durations known to admit a valid input for each state. Default: the uniform grid, valid for
+    starting states in X0 (by construction of X0) but NOT in general for states reached in closed loop; there pass
+    the shifted previous durations, which admit the shifted inputs (shift invariance of the rows)."""
     ok = feasible(sc, delta, x0, need_interior)
     lam = torch.ones(delta.shape[0], dtype=torch.float64)
     if bool(ok.all()):
         return delta, lam
     bad = torch.nonzero(~ok).flatten()
-    dc = torch.as_tensor(uniform_grid(sc.prob), dtype=torch.float64)
+    if anchor is None:
+        dc = torch.as_tensor(uniform_grid(sc.prob), dtype=torch.float64).expand(len(bad), -1)
+    else:
+        dc = torch.as_tensor(anchor, dtype=torch.float64)[bad]
     lo = torch.zeros(len(bad), dtype=torch.float64)
     hi = torch.ones(len(bad), dtype=torch.float64)
     d_bad = delta[bad].detach()
     x_bad = x0[bad].detach()
-    if not bool(feasible(sc, dc.expand(len(bad), -1), x_bad, need_interior).all()):
-        raise RuntimeError("uniform grid infeasible for a state passed to the guard (state outside X0?)")
+    if not bool(feasible(sc, dc, x_bad, need_interior).all()):
+        raise RuntimeError("guard anchor infeasible for a state passed to the guard (uniform grid outside X0?)")
     for _ in range(iters):
         mid = 0.5 * (lo + hi)
         f = feasible(sc, dc + mid[:, None] * (d_bad - dc), x_bad, need_interior)

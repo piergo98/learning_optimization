@@ -43,7 +43,7 @@ def build(hidden, activation='tanh'):
                     problem=prob, zero_u_at_origin=True, decoder='clip')
 
 
-def plan(net, sc, x0, layer, elastic=True, with_guard=True):
+def plan(net, sc, x0, layer, elastic=True, with_guard=True, anchor=None):
     """x0 (B, n) float64 -> (u (B, N, m), delta (B, N), info). The network part runs in float32."""
     prob = net.problem
     N, m = prob.N, prob.m
@@ -64,7 +64,8 @@ def plan(net, sc, x0, layer, elastic=True, with_guard=True):
     if with_guard and not bool(li['ok'].all()):
         # duration guard only where the layer failed (S empty / no interior): pull delta toward the uniform grid
         bad = torch.nonzero(~li['ok']).flatten()
-        dg, lam = guard(sc, delta[bad].detach(), x0[bad], need_interior=layer == 'gauge')
+        dg, lam = guard(sc, delta[bad].detach(), x0[bad], need_interior=layer == 'gauge',
+                        anchor=None if anchor is None else torch.as_tensor(anchor, dtype=torch.float64)[bad])
         u_b, li_b = fn(a_in[bad], SliceData(sc, dg, x0[bad]), **kw)
         u = u.index_put((bad,), u_b)
         delta = delta.index_put((bad,), dg)

@@ -41,9 +41,16 @@ def load(path):
 
 
 def candidate_fn(net, sc, layer):
-    def f(x):
+    def f(x, anchor=None):
+        """anchor: durations known to admit a valid input at x (closed loop: shifted previous durations), used by
+        the duration guard; None = uniform grid (valid for starting states in X0)."""
         with torch.no_grad():
-            u, d, info = plan(net, sc, torch.as_tensor(x[None], dtype=torch.float64), layer, elastic=False)
+            try:
+                u, d, info = plan(net, sc, torch.as_tensor(x[None], dtype=torch.float64), layer, elastic=False,
+                                  anchor=None if anchor is None else np.asarray(anchor)[None])
+            except RuntimeError:                      # guard without a valid anchor: no candidate this step
+                N, m = net.problem.N, net.problem.m
+                return np.full((N, m), np.nan), np.full(N, np.nan), dict(failed=True)
         return u[0].numpy(), d[0].numpy(), info
     return f
 
@@ -102,7 +109,7 @@ def closed_loop(net, layer, cs, x0, t_final, dense=20, verify=True):
     E, alpha = p.E, cs.sc.terminal_alpha
     f = candidate_fn(net, cs.sc, layer)
     x, t, prev = np.asarray(x0, float), 0.0, None
-    log = dict(W=[], ell=[], acc=[], tc=[], tf=[], d0=[], term=[], in_xf=[], w_over=[], bad=[])
+    log = dict(W=[], ell=[], acc=[], tc=[], tf=[], d0=[], term=[], in_xf=[], w_over=[], bad=[], guard=[], failed=[])
     peak = abs(x[1])
     traj_t, traj_x, traj_u = [0.0], [x.copy()], []
     Z = np.zeros((4, 4))
@@ -114,8 +121,11 @@ def closed_loop(net, layer, cs, x0, t_final, dense=20, verify=True):
 
     while t < t_final:
         t0 = time.perf_counter()
-        u, d, info = f(x)
+        anchor = None if prev is None else np.r_[prev[1][1:], prev[1][0]]
+        u, d, info = f(x, anchor)
         t1 = time.perf_counter()
+        log['guard'].append(info.get('guard_moved', 0))
+        log['failed'].append(bool(info.get('failed', False)))
         # --- filter
         if not np.all(np.isfinite(u)):
             valid = False
@@ -193,7 +203,8 @@ def closed_loop(net, layer, cs, x0, t_final, dense=20, verify=True):
                 accepted=float(np.mean(log['acc'])), first_accepted=bool(log['acc'][0]),
                 terminal_plan_used=float(np.mean(log['term'])), in_xf_share=float(np.mean(log['in_xf'])),
                 max_W_minus_terminal_bound=float(np.max(log['w_over'])),
-                verify_failures=int(np.sum(log['bad'])),
+                verify_failures=int(np.sum(log['bad'])), guard_steps=int(np.sum(log['guard'])),
+                candidate_failed=int(np.sum(log['failed'])),
                 max_decrease_violation=float(dec.max()) if len(dec) else 0.0,
                 t_candidate_mean=float(tc.mean()), t_candidate_max=float(tc.max()),
                 t_filter_mean=float(tf.mean()), t_filter_max=float(tf.max()),
@@ -248,6 +259,8 @@ def main(argv=None):
                    t_step_p99_max=float(np.max(agg['t_step_p99'])),
                    t_step_max_after_first=float(np.max(agg['t_step_max_after_first'])),
                    verify_failures=int(np.sum(agg['verify_failures'])),
+                   guard_steps=int(np.sum(agg['guard_steps'])), candidate_failed=int(np.sum(agg['candidate_failed'])),
+                   runs_with_guard=int(np.sum(np.array(agg['guard_steps']) > 0)),
                    t_step_over_budget=float(np.mean(agg['t_step_over_budget'])),
                    terminal_plan_used=float(np.mean(agg['terminal_plan_used'])),
                    max_W_minus_terminal_bound=float(np.max(agg['max_W_minus_terminal_bound'])),

@@ -1025,3 +1025,39 @@ conservative w.r.t. the exact continuous-time limit; (iv) existence, not a train
     cost −0.08 % median (at most −0.19 %).
   - Projection with 20-point rows: mean 6.7–6.8 ms, p99 13.2–13.4 ms, 17–19 % of plans over 10 ms (1602 rows
     instead of 802).
+
+## 2026-12-07 — Step 5, point 3: larger validation; duration-guard flaw found and fixed
+
+- **Guard flaw (found by the 300-run closed loop, which crashed at first).** In one run the network's durations
+  left S(x, δ) empty, and the guard tried to pull δ toward the uniform grid. But the uniform grid is guaranteed
+  to admit a valid input only for starting states in X0, not for states reached in closed loop (they stay valid
+  through the shifted plan with non-uniform durations), so the guard raised. **Fix:** `guard(..., anchor=)`.
+  In closed loop the anchor is the shifted previous durations, which admit the shifted inputs (shift invariance of
+  the rows), so λ = 0 always works; at k = 0 (state in X0) the anchor stays the uniform grid. The eval treats any
+  remaining guard failure as "no candidate this step" (fallback = shifted plan) and counts it.
+  - Not yet covered by a unit test; exercised once in closed loop, where it worked.
+  - The earlier remark "the guard never triggered" was for open-loop test and border states only.
+- **Best known optimum on 100 test states** (`benchmarks/step5_optimum.py --test-range`, 7 solver starts per
+  state: uniform grid, 4 networks, 2 random; results/step5_eval_rev/optimum_summary.json,
+  plots/gap_to_best_known.png). Open-loop cost above the best known optimum:
+
+  | | valid | median | p90 | max | within 1 % |
+  |---|---|---|---|---|---|
+  | projection s5_proj_rev01 | 100 | 0.18 % | 0.37 % | 0.61 % | 100 % |
+  | projection s5_proj (before revival) | 100 | 0.33 % | 0.64 % | 0.96 % | 100 % |
+  | solver from uniform grid | 100 | 1.60 % | 3.38 % | 6.31 % | 39 % |
+  | gauge | 100 | 1.81 % | 3.86 % | 10.5 % | 16 % |
+  | penalty | 99 | 0.71 % | 1.84 % | 4.29 % | 60 % |
+
+  - The best result came from the penalty network's start on 87/100 states (its plans have many phases at δ_min,
+    which seems to put SLSQP in a better basin), and from the uniform-grid start once.
+  - The best known optimum is not certified global.
+  - The 3-state estimate (+0.7–0.9 %) was pessimistic; on 100 states the revival gain is clearer (0.33 → 0.18 %
+    median) than the validation cost suggested.
+- **Closed loop, 300 test states × 8 s**, s5_proj_rev01 (results/step5_cl300):
+  - max |x2| 3.4998; decrease holds at every step (worst +9e-13, rounding); independent verification 0 failures;
+    W ≤ ½x'Ex on X_f always; terminal plan never needed;
+  - acceptance mean 92 % (worst run 67 %); guard acted in 1 step of 1 run; 0 failed candidates;
+  - time per full step (one thread): mean 5.1 ms, p99 ≤ 8.4 ms in every run; 0.003 % of steps over 10 ms. Max
+    67 ms after the first step (probably solver-instance creation for a new constraint size, e.g. in the guard
+    step: not verified); 86 ms at the very first step (setup).
