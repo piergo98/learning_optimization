@@ -26,9 +26,12 @@ rows exactly: x_1 had margin max(m_0, m_1) >= m_1 (its new first margin), every 
 and the appended terminal phase is covered by `terminal_level` (rows with margins for every holding time).
 (A first version used a Taylor row with margin M tau^2/2 for the first sub-interval: not shift-invariant.)
 
-With the rows satisfied the limits hold at EVERY t in [0, T], provided X_k is a valid bound. X_k is computed
-numerically (fine time grid + safety factor, see `reachable_abs_bound`), not with interval arithmetic: this is
-the one non-rigorous ingredient, and it is stated as such.
+With the rows satisfied the limits hold at EVERY t in [0, T], provided X_k is a valid bound. Two choices:
+  * default: X_k computed numerically (fine time grid + safety factor, see `reachable_abs_bound`), not with
+    interval arithmetic: not rigorous, and it needs a stable A for a finite bound over long times;
+  * `cost_level=W` (rigorous, any stabilizable system; decisions.md 2026-12-08): X_k from the cost, valid along
+    every plan whose cost is at most W (`cost_state_bound`). In the closed loop with the acceptance rule every
+    applied plan has cost <= the first one, so the starting region must be restricted to cost <= W.
 
 Coordinates whose limit can never be reached from the region (X_k <= limit) get no rows (provably inactive).
 
@@ -81,16 +84,40 @@ def reachable_abs_bound(prob: CLQRProblem, box: Optional[Tuple[np.ndarray, np.nd
     return safety * (free + u_bound * integral)
 
 
+def cost_state_bound(prob: CLQRProblem, cost_level: float) -> np.ndarray:
+    """X_k with |x_k(t)| <= X_k at every time t of every plan (any |u|, any durations) whose cost J <= cost_level.
+
+    Rigorous (up to floating point). The cost still to come from time t is
+        1/2 int_t^T (x'Qx + u'Ru) ds + 1/2 x(T)'E x(T) >= 1/2 x(t)' P(T - t) x(t),
+    the value of the unconstrained continuous-input LQ problem over the remaining time, where P solves the
+    Riccati equation backward from P(0) = E. If E >= P_inf (stabilizing algebraic Riccati solution), the
+    comparison principle for the Riccati flow gives P(s) >= P_inf for all s >= 0. Hence x(t)'P_inf x(t) <= 2 J
+    and |x_k(t)| <= sqrt(2 J (P_inf^-1)_kk) (max of a coordinate over an ellipsoid). Raises if E >= P_inf fails.
+    """
+    if len(prob.A) != 1:
+        raise NotImplementedError("cost_state_bound is written for single-mode problems")
+    P = sl.solve_continuous_are(prob.A[0], prob.B[0], prob.Q, prob.R)
+    gap = float(np.linalg.eigvalsh(0.5 * (prob.E - P + (prob.E - P).T)).min())
+    if gap < 0:
+        raise ValueError(f"cost_state_bound needs E >= P_inf (min eigenvalue of E - P_inf = {gap:.3e})")
+    return np.sqrt(2.0 * float(cost_level) * np.diag(np.linalg.inv(P)))
+
+
 class StateConstraints:
     """Rows G(delta, x0) u <= r(delta, x0) for continuous-time state limits (see module docstring)."""
 
     def __init__(self, prob: CLQRProblem, n_check: int = 10, coords: Optional[Sequence[int]] = None,
-                 region_box: Optional[Tuple[np.ndarray, np.ndarray]] = None, t_end: float = 200.0):
+                 region_box: Optional[Tuple[np.ndarray, np.ndarray]] = None, t_end: float = 200.0,
+                 cost_level: Optional[float] = None):
         if prob.state_lb is None or prob.state_ub is None:
             raise ValueError("problem has no state limits")
         self.prob = prob
         self.n_check = int(n_check)
-        self.X = reachable_abs_bound(prob, region_box, t_end=t_end)
+        self.cost_level = None if cost_level is None else float(cost_level)
+        if cost_level is None:
+            self.X = reachable_abs_bound(prob, region_box, t_end=t_end)
+        else:
+            self.X = cost_state_bound(prob, cost_level)
         lb, ub = np.asarray(prob.state_lb, float), np.asarray(prob.state_ub, float)
         if coords is None:   # only limits that some trajectory from the region could reach
             coords = [k for k in range(prob.n) if self.X[k] > min(-lb[k], ub[k])]

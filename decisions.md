@@ -1072,3 +1072,37 @@ Theory framing re-checked against the 2026-12-03 decisions: deterministic part =
 candidate), made rigorous; probabilistic part = statistical validation of the network alone (phases A–C), final
 run on the cart-pole; no state-space grid. The one-dimensional checks over the phase length belong to the terminal
 ingredients of Theorem 1, not to a certificate of the network.
+
+## 2026-12-08 — Point 4a: Theorem 1 made rigorous for the step-5 setting (report.tex Sec. "Theorem 1 in the setting...")
+
+Agreed framing (re-checked against 2026-12-03): deterministic = Theorem 1 for ANY candidate (network absent from
+the statement); probabilistic = network alone (later, on the cart-pole). Done:
+- **Rigorous state bound from the cost** (`constraints.cost_state_bound`, option `StateConstraints(cost_level=W)`):
+  cost still to come from any t >= 1/2 x(t)'P_inf x(t) when E >= P_inf (Riccati comparison), so plans with J <= W
+  have |x_k(t)| <= sqrt(2W (P_inf^-1)_kk). Works for unstable systems. Replaces the numerical reachable bound
+  (grid + 5 %, stable A only). W = 25 (design choice; uniform-grid cost <= 21.8 on 5500 sampled starting states):
+  bound (5.8, 18.9, 12.1), **M = 264 instead of 347** (smaller margins: 0.021 vs 0.027 for a 0.25 s phase), alpha
+  4.19 instead of 3.92, x1/x3 limits provably inactive. Hypothesis E - P_inf >= 0: min eigenvalue 0.084.
+- **Starting region** X0(W) = {uniform-grid program valid and cost <= W} (exact per-state test). First step of the
+  closed loop: fallback = uniform-grid plan, the network plan is accepted only if valid and no more expensive.
+  `benchmarks/step5_eval.py --cost-level 25` (timing statistics now exclude the first step = initialization).
+- **Certificates over the continuum of phase lengths** (`src/certify.py`, `tests/test_certify.py`): terminal
+  condition by the interval lemma in delta with a closed-form bound on ||D''|| and bisection: certified on 730
+  intervals, lmax D <= -1.5e-8 on all of [0.01, 1]. Terminal level by a Lipschitz-in-delta bound: certified 4.229
+  >= 4.186 in use. Decrease constant c exact (monotone in delta). Float64, not interval arithmetic.
+- **report.tex**: new section with Lemmas (between check points, cost bound, curvature, shift/terminal plan),
+  certified terminal assumption, scheme as implemented, Theorem (recursive feasibility, continuous-time limits,
+  decrease, exponential stability with explicit kappa, lambda) and proof; old sketch kept for the general setting.
+- **Found while writing the proof**: the claim "network + projection + anchored guard keeps the limits without the
+  cost check" needs J <= W (the curvature bound depends on it): without the acceptance rule a cheap check
+  J(candidate) <= W is still required. Logged as a remark in the report.
+- **Weak point, stated**: the certified rate is very slow (rho = 0.99953 per step) because c is the stage cost of
+  the shortest phase and c2 uses a crude bound outside X_f; a per-time version needs c~ = min lmin S(delta)/delta
+  (0.30 on a grid, not certified yet).
+- **Closed loop with the rigorous rows** (`--cost-level 25`, s5_proj_rev01 trained with the old rows, 300 test
+  states × 8 s, results/step5_cl300_cert/part{0,100,200}): max |x2| 3.4998; decrease at every step (worst +1.6e-13,
+  rounding); 0 independent-check failures; accepted 91–93 % (first plan always accepted); all 300 states in
+  X0(25) (largest reference cost 17.1, W never above the level); guard acted in 1 step; terminal plan never needed.
+  Timing NOT clean (three jobs in parallel): step 5.6 ms mean, p99 <= 9.8 ms. Full test suite: 81 passed.
+- Trajectory files (`traj_*.npz`, 58 MB for 300 runs) are no longer committed; the one pushed in ca185f7 was
+  removed from the index (still in history).

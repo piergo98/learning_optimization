@@ -6,8 +6,8 @@ import torch
 from scipy.integrate import solve_ivp
 from scipy.optimize import linprog
 
-from src.constraints import StateConstraints
-from src.optimal_control import pannocchia_problem
+from src.constraints import StateConstraints, cost_state_bound
+from src.optimal_control import cost_numpy, pannocchia_problem, phase_matrices_numpy
 
 
 @pytest.fixture(scope="module")
@@ -141,3 +141,78 @@ def test_analytic_jacobians_match_autograd(n_check):
     for b in range(B):
         Jf = jacfwd(lambda dd: sc.violation(u[b:b + 1], dd[None], x0[b:b + 1])[0])(delta[b])
         torch.testing.assert_close(Jd[b], Jf, rtol=0, atol=1e-10)
+
+
+# ------------------------------------------------------------------ rigorous state bound from the cost level
+def _tail_cost(prob, u, delta, x_start, i, s_left):
+    """Cost still to come from a point inside phase i with s_left seconds of that phase left."""
+    d = np.array(delta, float).copy()
+    d[:i] = 0.0
+    d[i] = s_left
+    return cost_numpy(prob, u, d, x_start)
+
+
+@pytest.mark.parametrize("terminal", ["lyapunov", "sampled"])
+def test_cost_to_go_dominates_riccati_bound(terminal):
+    """Lemma behind cost_state_bound: cost still to come from any time t >= 1/2 x(t)' P_inf x(t), for any plan."""
+    prob = pannocchia_problem(40, delta_min=0.01, terminal=terminal, u_max=10, x2_limit=3.5)
+    A, B = prob.A[0], prob.B[0]
+    P = sl.solve_continuous_are(A, B, prob.Q, prob.R)
+    rng = np.random.default_rng(5)
+    worst = np.inf
+    for trial in range(6):
+        x0 = rng.uniform(*prob.x0_box)
+        delta = _random_delta(rng, prob, 1).numpy()[0]
+        u = rng.uniform(-1, 1, (prob.N, 1)) * [0.3, 3.0, 10.0][trial % 3]
+        J = cost_numpy(prob, u, delta, x0)
+        X = cost_state_bound(prob, J)
+        x = x0.copy()
+        for i in range(prob.N):
+            for frac in (0.0, 0.37, 0.81):
+                s = frac * delta[i]
+                Phi, Gam, *_ = phase_matrices_numpy(A, B, prob.Q, s)
+                xs = Phi @ x + Gam @ u[i]
+                tail = _tail_cost(prob, u, delta, xs, i, delta[i] - s)
+                worst = min(worst, tail - 0.5 * xs @ P @ xs)
+                assert 0.5 * xs @ P @ xs <= tail * (1 + 1e-9) + 1e-12
+                assert np.all(np.abs(xs) <= X * (1 + 1e-9))
+            Phi, Gam, *_ = phase_matrices_numpy(A, B, prob.Q, delta[i])
+            x = Phi @ x + Gam @ u[i]
+    assert worst >= -1e-10
+
+
+def test_cost_level_curvature_bound_holds_densely():
+    """With cost_level=W, |x2''| <= M at every time of plans with J <= W (dense check), and only x2 is limited."""
+    prob = pannocchia_problem(40, delta_min=0.01, terminal="sampled", u_max=10, x2_limit=3.5)
+    W = 25.0
+    sc = StateConstraints(prob, n_check=10, cost_level=W)
+    assert sc.coords == [1]
+    assert np.all(sc.X[[0, 2]] < 100)                       # x1, x3 limits provably inactive
+    A, B = prob.A[0], prob.B[0]
+    rng = np.random.default_rng(6)
+    n_used, peak = 0, 0.0
+    while n_used < 30:
+        x0 = rng.uniform(*prob.x0_box) * rng.uniform(0.2, 1.0)
+        delta = _random_delta(rng, prob, 1).numpy()[0]
+        u = rng.uniform(-10, 10, (prob.N, 1)) * rng.uniform(0.05, 1.0)
+        if cost_numpy(prob, u, delta, x0) > W:
+            continue
+        n_used += 1
+        x = x0.copy()
+        for i in range(prob.N):
+            for s in np.linspace(0, delta[i], 30):
+                Phi, Gam, *_ = phase_matrices_numpy(A, B, prob.Q, s)
+                xs = Phi @ x + Gam @ u[i]
+                peak = max(peak, abs((A @ (A @ xs + B @ u[i]))[1]))
+                assert abs(xs[1]) > 3.5 or abs((A @ (A @ xs + B @ u[i]))[1]) <= sc.M[0]
+            Phi, Gam, *_ = phase_matrices_numpy(A, B, prob.Q, delta[i])
+            x = Phi @ x + Gam @ u[i]
+    assert peak <= sc.M[0]
+
+
+def test_cost_state_bound_rejects_small_terminal_cost():
+    prob = pannocchia_problem(40, delta_min=0.01, terminal="lyapunov", u_max=10, x2_limit=3.5)
+    P = sl.solve_continuous_are(prob.A[0], prob.B[0], prob.Q, prob.R)
+    prob.E = 0.5 * P
+    with pytest.raises(ValueError):
+        cost_state_bound(prob, 10.0)

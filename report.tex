@@ -328,11 +328,11 @@ For fixed $\delta$ and $x_0$ the states are affine in $u$, so the state limit be
 \begin{equation}\label{eq:margin}
 \max\big(f(t_a),f(t_b)\big)+\tfrac18M\tau^2\le \bar x_2,\qquad M\ge\sup|\ddot x_2|,
 \end{equation}
-which guarantees the limit at every time in the sub-interval (a function with $|f''|\le M$ exceeds the larger end value by at most $M\tau^2/8$). The curvature bound $M$ comes from $\ddot x=A(Ax+Bu)$, with $|x_2|$ bounded by its own limit (self-consistent when $\rho(K)\tau^2/8<1$, checked) and the other coordinates by a numerically computed reachable bound (grid plus $5\,\%$ safety; the one ingredient that is not rigorous). The same rule is used at $x_0$ (row $x_{0,2}+m_0\le\bar x_2$), which makes the tightened problem invariant under the shift~\eqref{eq:shift}. Here $M=347$, and with $n_c=10$ the margin is $0.027$ for a phase of $0.25$\,s. Plans pushed onto the rows reach $|x_2|\in[3.478,3.500]$ when checked densely, never above the limit. Rows and their Jacobians in $\delta$ are computed in closed form ($12$\,ms for $802$ rows).
+which guarantees the limit at every time in the sub-interval (a function with $|f''|\le M$ exceeds the larger end value by at most $M\tau^2/8$). The curvature bound $M$ comes from $\ddot x=A(Ax+Bu)$, with $|x_2|$ bounded by its own limit (self-consistent when $\rho(K)\tau^2/8<1$, checked) and the other coordinates by a numerically computed reachable bound (grid plus $5\,\%$ safety; not rigorous). \Cref{sec:proof} replaces it by a rigorous bound from the cost level (\Cref{lem:costbound}), which gives the smaller $M=264$. The same rule is used at $x_0$ (row $x_{0,2}+m_0\le\bar x_2$), which makes the tightened problem invariant under the shift~\eqref{eq:shift}. Here $M=347$, and with $n_c=10$ the margin is $0.027$ for a phase of $0.25$\,s. Plans pushed onto the rows reach $|x_2|\in[3.478,3.500]$ when checked densely, never above the limit. Rows and their Jacobians in $\delta$ are computed in closed form ($12$\,ms for $802$ rows).
 
 This replaces the conservative tightening of \Cref{rem:intersample} by a much sharper, phase-length dependent one.
 
-\paragraph{Terminal ingredients that do not rely on stability.} The gain $K$ and the matrix $E$ solve~\eqref{eq:LMI} on a grid of $60$ holding times in $[\dmin,\dmax]$ (strict margin $10^{-4}\delta$), with $\mathrm{tr}(E)$ minimized. A small interior-point solver was written for this, since no semidefinite solver was available. Result: $K=[-1.028,\,-0.011,\,0.411]$, eigenvalues of $E$ $0.39/0.65/1.74$. The level $\alpha=3.92$ of $\Xf=\{x^\top Ex\le\alpha\}$ is the largest for which a terminal phase of any admissible length, with $u=Kx$ held, meets the rows~\eqref{eq:margin}. The same design works for an unstable variant of the system. As in \Cref{ass:terminal}, the condition is checked on a fine grid of holding times ($2000$--$4000$ points), which is not a proof for the continuum.
+\paragraph{Terminal ingredients that do not rely on stability.} The gain $K$ and the matrix $E$ solve~\eqref{eq:LMI} on a grid of $60$ holding times in $[\dmin,\dmax]$ (strict margin $10^{-4}\delta$), with $\mathrm{tr}(E)$ minimized. A small interior-point solver was written for this, since no semidefinite solver was available. Result: $K=[-1.028,\,-0.011,\,0.411]$, eigenvalues of $E$ $0.39/0.65/1.74$. The level $\alpha=3.92$ of $\Xf=\{x^\top Ex\le\alpha\}$ is the largest for which a terminal phase of any admissible length, with $u=Kx$ held, meets the rows~\eqref{eq:margin}. The same design works for an unstable variant of the system. As in \Cref{ass:terminal}, the condition was first checked on a fine grid of holding times ($2000$--$4000$ points), which is not a proof for the continuum; \Cref{sec:proof} certifies it for every holding time.
 
 For fixed $\delta$, the set of valid inputs
 \begin{equation}\label{eq:S}
@@ -415,6 +415,71 @@ In all three cases the best known optimum was found by starting the solver at a 
 \paragraph{Choice.} The projection is retained: identity on valid plans (\Cref{prop:approx}), exact derivative for the analytic-gradient training, within $1\,\%$ of the best known optimum on the checked states, within the time budget on the test states, and accepted by the outer rule in $96\,\%$ of the closed-loop steps. The gauge stays as a comparison. Open points: validity over all of $\mathcal X_0$ is by construction of the layer but has been checked only on samples (the guard acted once in 300 closed-loop runs); the few steps above the budget in Python, expected to disappear in a compiled implementation (not measured).
 
 %=====================================================================
+\section{Theorem~\ref{thm:mpc} in the setting of Section~\ref{sec:state}: full statement and proof}\label{sec:proof}
+%=====================================================================
+This section restates \Cref{thm:mpc} for the problem actually solved in \Cref{sec:state} (continuous-time state limits with margins, ellipsoidal terminal set, arbitrary candidate plans) and proves it. The candidate plan can come from the network, a solver, or anything else: the network does not appear in the statement. Every hypothesis is either exact or checked by a certificate valid for the whole interval of phase lengths (\texttt{src/certify.py}, \texttt{tests/test\_certify.py}). Computations are in double precision, with margins far above rounding errors, but not in interval arithmetic.
+
+\paragraph{Problem.} Fix a cost level $\bar W>0$. Let $\bar x_j$ be the limit of each limited coordinate $j$, $\bar u$ the input bound, and $n_c$ the number of check points per phase. A plan $z=(u,\delta)$ is \emph{valid at $x$} if $\delta\in\Delta$, $|u_i|\le\bar u$, the rows~\eqref{eq:margin} hold at the $n_c+1$ points of every phase (the first point is $x$ itself, a point shared by two sub-intervals carries the larger margin), with a curvature constant $M=M(\bar W)$ defined in \Cref{lem:curv}, and $x_N^\top Ex_N\le\alpha$.
+
+\begin{lemma}[Between check points]\label{lem:between}
+If $f\in C^2[a,b]$ and $|f''|\le M$, then $f(t)\le\max(f(a),f(b))+M(b-a)^2/8$ for all $t\in[a,b]$.
+\end{lemma}
+\begin{proof}
+Let $g=f-\ell$ with $\ell$ the linear interpolant of $f(a),f(b)$, and $h(t)=g(t)-\tfrac M2(t-a)(b-t)$. Then $h''=g''+M\ge0$, so $h$ is convex with $h(a)=h(b)=0$, hence $h\le0$. So $f\le\ell+\tfrac M2(t-a)(b-t)\le\max(f(a),f(b))+M(b-a)^2/8$.
+\end{proof}
+
+\begin{lemma}[Cost bounds the state at every instant]\label{lem:costbound}
+Assume $E\succeq P_\infty$, where $P_\infty$ is the stabilizing solution of $A^\top P+PA+Q-PBR^{-1}B^\top P=0$. For every plan $z$ (any inputs and durations) from $x$ and every $t\in[0,T]$, the cost still to come from $t$ satisfies $J_{[t,T]}(z)\ge\tfrac12x(t)^\top P_\infty x(t)$. Hence $J(z;x)\le\bar W$ implies $|x_k(t)|\le X_k:=\sqrt{2\bar W\,(P_\infty^{-1})_{kk}}$ for every coordinate $k$ and every $t\in[0,T]$.
+\end{lemma}
+\begin{proof}
+A piecewise-constant input is a particular input in $L^2$, so $J_{[t,T]}(z)$ is at least the optimal cost of the unconstrained LQ problem on $[t,T]$ with terminal weight $E$, which is $\tfrac12x(t)^\top P(T-t)x(t)$. Here $P(s)$ solves the Riccati differential equation $P'=A^\top P+PA+Q-PBR^{-1}B^\top P$ in the time-to-go $s$, with $P(0)=E$. $P_\infty$ is an equilibrium of this equation, and solutions are ordered by their initial values (comparison theorem for Riccati differential equations), so $E\succeq P_\infty$ gives $P(s)\succeq P_\infty$ for all $s\ge0$. The coordinate bound is $\max\{e_k^\top x:\ x^\top P_\infty x\le2\bar W\}$.
+\end{proof}
+
+\begin{lemma}[Curvature constant]\label{lem:curv}
+Let $Y_k=X_k$ for unlimited coordinates and $Y_j=\min(X_j,\bar x_j)$ for limited ones, and $M_j=\sum_k|(A^2)_{jk}|Y_k+\sum_l|(AB)_{jl}|\bar u$. Let $\mathcal K=|A^2|$ restricted to the limited coordinates and assume $\rho(\mathcal K)\tau_{\max}^2/8<1$, $\tau_{\max}=\dmax/n_c$. Then every plan valid at $x$ with $J(z;x)\le\bar W$ satisfies the state limits at every instant of $[0,T]$, and the inputs satisfy $|u|\le\bar u$.
+\end{lemma}
+\begin{proof}
+Inside a phase $\ddot x=A(Ax+Bu)$. On a sub-interval let $S_j$ be the supremum of $|x_j|$ for the limited coordinates. By \Cref{lem:costbound} the unlimited coordinates are bounded by $X_k$, so $|\ddot x_j|\le M_j+\sum_{k}\mathcal K_{jk}(S_k-Y_k)_+$. The rows and \Cref{lem:between} give $S_j\le\bar x_j-m_j+\tfrac{\tau^2}{8}\big(M_j+\sum_k\mathcal K_{jk}(S_k-Y_k)_+\big)=\bar x_j+\tfrac{\tau^2}{8}\sum_k\mathcal K_{jk}(S_k-Y_k)_+$. Let $v=(S-\bar x)_+$. Then $(S_k-Y_k)_+\le v_k$ for every limited $k$: if $Y_k=\bar x_k$ they are equal, and if $Y_k=X_k<\bar x_k$ then $S_k\le X_k$ by \Cref{lem:costbound} and the left side is $0$. Hence $v\le\tfrac{\tau^2}8\mathcal Kv$ componentwise. Since $\mathcal K\ge0$ and $\rho(\tfrac{\tau^2}8\mathcal K)<1$, $(I-\tfrac{\tau^2}8\mathcal K)^{-1}\ge0$ and $v\le0$.
+\end{proof}
+
+\begin{assumption}[Terminal ingredients, certified]\label{ass:termcert}
+(a) $D(\delta):=\Psi(\delta)^\top E\Psi(\delta)-E+\int_0^\delta(\Psi^\top Q\Psi+K^\top RK)\,dt\preceq0$ for every $\delta\in[\dmin,\dmax]$, where $\Psi(t)=e^{At}+\Gamma(t)K$; equivalently $\ell(x,Kx,\delta)+\tfrac12\|\Psi(\delta)x\|_E^2\le\tfrac12\|x\|_E^2$. (b) For every $x\in\Xf$ and every $\delta\in[\dmin,\dmax]$: $|Kx|\le\bar u$, and the phase of length $\delta$ with $u=Kx$ held meets the rows~\eqref{eq:margin} at its $n_c+1$ points. (c) $E\succeq P_\infty$.
+\end{assumption}
+For (a) the certificate uses \Cref{lem:between} in $\delta$: for every unit $v$, $v^\top D(\delta)v$ has second derivative at most $\|D''\|$, which has a closed form in $\Psi,\dot\Psi=e^{At}(A+BK),\ddot\Psi=e^{At}A(A+BK)$ and is bounded on each interval with $\|e^{A(t-a)}\|\le e^{\|A\|(t-a)}$; so $\lambda_{\max}D\le\max(\lambda_{\max}D(a),\lambda_{\max}D(b))+\tfrac{(b-a)^2}8\sup_{[a,b]}\|D''\|$, and intervals are bisected until this is negative. For (b) a first-order (Lipschitz in $\delta$) bound on $\|E^{-1/2}\Psi(t)^\top e_j\|$ between grid points gives a lower bound on the admissible level, compared with the $\alpha$ in use; $|Kx|\le\bar u$ on $\Xf$ is exact ($\bar u^2\ge\alpha KE^{-1}K^\top$). (c) is one eigenvalue computation.
+
+\begin{lemma}[Shift and terminal plan]\label{lem:shift}
+Under \Cref{ass:termcert}: (i) if $z$ is valid at $x$, the shifted plan $z^+$~\eqref{eq:shift} is valid at $x^+=F(x,z)$ and $J(z^+;x^+)\le J(z;x)-\ell(x,u_0,\delta_0)$; (ii) if $x\in\Xf$, the terminal plan $z_f$ ($u_i=Kx_i$ on any $\delta\in\Delta$) is valid at $x$ and $J(z_f;x)\le\tfrac12x^\top Ex$.
+\end{lemma}
+\begin{proof}
+(i) Phases $1,\dots,N-1$ of $z$ become phases $0,\dots,N-2$ of $z^+$ with the same check points and margins; the new first point $x^+$ was the shared point of phases $0$ and $1$ and carried $\max(m_0,m_1)\ge m_1$. The appended phase starts at $x_N\in\Xf$ and meets its rows by (b); its end point satisfies $\|\Psi(\delta_0)x_N\|_E\le\|x_N\|_E$ by (a), so it lies in $\Xf$. Durations still sum to $T$. For the cost, $J(z^+;x^+)=J(z;x)-\ell(x,u_0,\delta_0)-\tfrac12\|x_N\|_E^2+\ell(x_N,Kx_N,\delta_0)+\tfrac12\|\Psi(\delta_0)x_N\|_E^2$ and the last three terms sum to at most $0$ by (a). (ii) By (a), $\Xf$ is invariant under $u=Kx$ for any holding time, so every phase meets its rows by (b); telescoping (a) gives $J(z_f;x)\le\tfrac12x^\top Ex$.
+\end{proof}
+
+\paragraph{Scheme (as implemented in \texttt{benchmarks/step5\_eval.py}).} Starting region $\mathcal X_0(\bar W)$: states $x$ at which the quadratic program on the uniform grid has a valid solution $z_{\rm ref}(x)$ with $J(z_{\rm ref};x)\le\bar W$ (membership is checked exactly for each state). At step $k$: the fallback is $\bar z_k=z_{\rm ref}(x_0)$ for $k=0$ and $\bar z_k=z^+_{k-1}$ for $k\ge1$; if $x_k\in\Xf$ and $J(\bar z_k;x_k)>\tfrac12x_k^\top Ex_k$, it is replaced by $z_f$. Any candidate $\tilde z_k$ (possibly none) is applied iff it is valid at $x_k$ and $J(\tilde z_k;x_k)\le J(\bar z_k;x_k)$; otherwise $\bar z_k$ is applied. Let $W_k=J(z_k;x_k)$.
+
+\begin{theorem}[\Cref{thm:mpc} for continuous-time limits and arbitrary candidates]\label{thm:full}
+Let \Cref{ass:standing} and \Cref{ass:termcert} hold, and let $\rho(\mathcal K)\tau_{\max}^2/8<1$. For every $x_0\in\mathcal X_0(\bar W)$ and every sequence of candidates:
+\begin{enumerate}[label=(\roman*),itemsep=1pt]
+\item every applied plan is valid and $W_k\le\bar W$; the state limits and $|u|\le\bar u$ hold at every $t\ge0$;
+\item $W_{k+1}\le W_k-\ell(x_k,u_0^{(k)},\delta_0^{(k)})\le W_k-\tfrac c2\|x_k\|^2$ and $\tfrac12\lambda_{\min}(P_\infty)\|x_k\|^2\le W_k\le c_2\|x_k\|^2$ with $c_2=\lambda_{\max}(E)\max\big(\tfrac12,\bar W/\alpha\big)$; hence $W_k\le\rho^kW_0$, $\rho=1-\tfrac{c}{2c_2}\in(0,1)$;
+\item $\dmin\le t_{k+1}-t_k\le\dmax$ and $\|x(t)\|\le\kappa e^{-\lambda t}\|x_0\|$ for all $t\ge0$, with $\kappa^2=2c_2/(\lambda_{\min}(P_\infty)\rho)$ and $\lambda=-\ln\rho/(2\dmax)$.
+\end{enumerate}
+\end{theorem}
+\begin{proof}
+(i) By induction. $\bar z_0=z_{\rm ref}$ is valid with cost $\le\bar W$. If $\bar z_k$ is valid with $J(\bar z_k;x_k)\le W_{k-1}$ (or $\le\bar W$ at $k=0$), so is $z_k$: either $z_k=\bar z_k$, or $z_k$ is a valid candidate with $J\le J(\bar z_k;x_k)$. The replacement by $z_f$ happens only when $J(z_f)\le\tfrac12x^\top Ex<J(\bar z_k)$ (\Cref{lem:shift}(ii)). Then $\bar z_{k+1}=z_k^+$ is valid with $J(z_k^+;x_{k+1})\le W_k-\ell_k\le W_k$ (\Cref{lem:shift}(i)). So $W_k\le\bar W$ for all $k$. Between $t_k$ and $t_{k+1}$ the state follows the first phase of $z_k$, a valid plan with $J\le\bar W$, so \Cref{lem:curv} gives the limits at every instant.
+(ii) The decrease is the chain $W_{k+1}\le J(\bar z_{k+1};x_{k+1})\le J(z_k^+;x_{k+1})\le W_k-\ell_k$, and $\ell(x,u,\delta)\ge\tfrac12x^\top S(\delta)x\ge\tfrac c2\|x\|^2$ with $c=\lambda_{\min}S(\dmin)$ ($S(\delta)$ is non-decreasing in $\delta$). The lower bound is \Cref{lem:costbound} at $t=0$. Upper bound: on $\Xf$ the rule gives $W_k\le J(\bar z_k;x_k)\le\tfrac12x_k^\top Ex_k$; outside $\Xf$, $\|x_k\|^2\ge\alpha/\lambda_{\max}(E)$ and $W_k\le\bar W$. Then $W_{k+1}\le W_k-\tfrac{c}{2c_2}W_k$.
+(iii) For $t\in[t_k,t_{k+1})$, $x(t)$ lies on the first phase of $z_k$, so \Cref{lem:costbound} gives $\tfrac12\lambda_{\min}(P_\infty)\|x(t)\|^2\le W_k\le\rho^kW_0\le\rho^kc_2\|x_0\|^2$. Since $t<t_{k+1}\le(k+1)\dmax$, $\rho^k\le\rho^{t/\dmax-1}$. Phases last at least $\dmin$, so finitely many steps occur in finite time.
+\end{proof}
+
+\begin{remark}[What the theorem does and does not say]\label{rem:full}
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Numbers for the benchmark of \Cref{sec:state}} ($\bar W=25$, $n_c=10$): $M=264$ (the earlier numerical bound gave $347$, so the rigorous margins are \emph{smaller}), $X=(5.8,18.9,12.1)$ (so the $\pm100$ limits on $x_1,x_3$ are provably inactive), $\rho(\mathcal K)\tau_{\max}^2/8=0.026$, (a) certified on $730$ intervals with $\lambda_{\max}D\le-1.5\cdot10^{-8}$ (tightest near $\dmin$), level in use $\alpha=4.19$ against a certified $4.23$, $\lambda_{\min}(E-P_\infty)=0.084$. Over $5500$ sampled starting states the uniform-grid cost is at most $21.8<\bar W$; $\mathcal X_0(\bar W)$ is defined by an exact per-state test, only its size is a sampled estimate.
+\item \textbf{The rate is very conservative:} $c=0.0097$ is the stage cost of the shortest phase, while a step may last up to $\dmax$, and $c_2=10.4$ uses the crude bound outside $\Xf$; this gives $\rho=0.99953$ per step. A sharper statement uses $\ell\ge\tfrac12\tilde c\,\delta_0\|x\|^2$ with $\tilde c=\min_\delta\lambda_{\min}S(\delta)/\delta$ ($\approx0.30$ on a grid, not yet certified), which gives a decay per unit time instead of per step.
+\item \textbf{Nominal}, exact model; floating-point rounding is not bounded by interval arithmetic. The validity test in the code uses a tolerance of $10^{-8}$ on the rows.
+\item \textbf{The network without the acceptance rule.} With the projection and the duration guard anchored at the shifted durations, every applied plan is valid whatever the network outputs. But \Cref{lem:curv} needs $J\le\bar W$, which the cost check provides. Without the full rule, the cheaper check $J(\tilde z_k;x_k)\le\bar W$ is still needed for the continuous-time limits; stability then remains a probabilistic statement (statistical validation).
+\end{itemize}
+\end{remark}
+
+%=====================================================================
 \section{Positioning with respect to the literature}\label{sec:review}
 %=====================================================================
 \begin{itemize}[itemsep=2pt]
@@ -456,7 +521,7 @@ Safety-filter fallback & Guarantee regardless of training quality & Online cost 
 \item \textbf{Size of the constants.} For unstable $A$, $\|e^{At}\|$ makes $L_{J,x}$ very large (about $e^{23}$ for the cart--pole with $T=5$). Use weighted norms, local per-cell constants, and possibly a shorter $T$ with a stronger terminal cost.
 \item \textbf{Implementation.} Write the cost block as a custom VJP with~\eqref{eq:gdelta}--\eqref{eq:xsens} (with the correction of \Cref{rem:Rkk}) inside a JAX/PyTorch sandwich MLP; then run \Cref{alg:tvr} with a sweep over $\rho$.
 \item \textbf{Baselines.} Online MPC (\Cref{sec:mpc}); uniform grid; imitation-trained Lipschitz network; unconstrained MLP. Metrics: cost gap, certified region $\Omega_\beta$, verification time, online time.
-\item \textbf{State constraints (\Cref{sec:state}).} Explain the short first phases; worst-case online time and the timing outlier; best known optimum on $\sim100$ test states; longer closed-loop validation on a few hundred states; states at the border of $\mathcal X_0$ (guard); $n_c=10$ vs $20$; full proof of \Cref{prop:approx}; an unstable benchmark (cart--pole) to show that nothing relies on stability.
+\item \textbf{State constraints (\Cref{sec:state,sec:proof}).} Full proof of \Cref{prop:approx}; certify $\tilde c$ for a decay rate per unit time; statistical validation of the network without the acceptance rule; an unstable benchmark (the cart--pole linearized at the upright position) to show that nothing relies on stability.
 \item \textbf{Extensions (beyond this note).} Robustness to model mismatch; Youla-type architectures that are stable by construction; continuous-time path constraints without tightening.
 \end{enumerate}
 

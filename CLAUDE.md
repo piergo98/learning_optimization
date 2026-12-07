@@ -47,6 +47,7 @@ using the **analytic gradient** of the exact cost, and compare it with the Paper
 | `src/training.py` | `SwiLinNN` (holds `.problem`, `.ocp`; `.decode()`, `.policy()`), `train_neural_network(..., gradient=)`, `train_pannocchia` (`python -m src.training`), `load_trained`. Legacy `evaluate_cost_functional[_batch]` (bug fixed) and `evaluate_gradient_batch` (now delegates to the adjoint). |
 | `src/terminal.py` | Working note Sec. 3: stage matrix, terminal condition check, decrease rate c, terminal-set level, rigorous reachable-set bound. `python -m src.terminal`. |
 | `src/lipschitz.py` | Working note Sec. 4: Lipschitz-bounded (sandwich) MLP; `SwiLinNN(lipschitz_gamma=γ)`, CLI `--lipschitz`. Bound on the raw output w.r.t. the state divided by the box half-widths. |
+| `src/certify.py` | Point 4a: certificates over the continuum of phase lengths (terminal condition, terminal level, E ≥ P∞) for Theorem 1 in the step-5 setting. `python -m src.certify --cost-level 25`. With `StateConstraints(cost_level=W)` the curvature bound is rigorous (`constraints.cost_state_bound`). |
 | `src/closed_loop.py` | Working note Sec. 3/5: receding-horizon closed loop with variable sampling and the stability filter (shifted plan / zero-input fallback); logs W_k, ℓ_k. |
 | `src/ocslc_baseline.py` | `OCSLCSolver`: the Paper's solver set up as in `OCSLC/examples/stable_sys_benchmark.py`, with offline/online timing. `ms` = built once (x0 is a parameter); `ss` = rebuilt per x0. |
 | `src/validation.py` | `ModelValidator`: NN vs OCSLC at one x0, constraint check, comparison plot. |
