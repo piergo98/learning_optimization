@@ -1165,3 +1165,33 @@ Line-by-line re-read of the proof against the code, plus independent adversarial
   `benchmarks/step5_lip_eval.py` (open loop vs best known optimum, slopes, time); `benchmarks/step5_robust.py`
   (closed loop with measurement noise 1 % / 3 % of the box, input gain -10 %, plant 5 % faster; with the
   acceptance rule and network alone; NOT covered by Theorem 1).
+
+## 2026-12-07 — Part B results: Lipschitz-bounded networks (report.tex Sec. "Lipschitz-bounded networks...")
+
+- **Trainings** (3 pipelines in parallel, ~5.5 h, all finished): s5_proj_lip{10,20,30}_rev01 (+ s5_proj_lip10 before
+  the revival stage). For gamma = 10 the revival stage became unstable (training loss 0.66 -> 0.89 -> 0.68,
+  revival term up to 7.5) because the network left ~16 of 40 phases at delta_min before it; the best checkpoint is
+  its epoch 0. gamma = 20, 30 trained smoothly (final 0.640, control 0.637).
+- **Timing lesson (cause of a false alarm):** first open-loop timing gave ~8 ms mean and 20 % of plans over 10 ms,
+  also for the control and also with the code of 4082a8c (the clean-timing commit). Cause: hybrid CPU; a one-thread
+  job lands on a performance core (5.2 ms mean, max 8.7 ms) or an efficiency core (14.7 ms, every plan over
+  10 ms). Timing runs are now pinned (`taskset -c 2`); rule added to CLAUDE.md. The budget claim holds on a
+  performance core only.
+- **Open loop** (100 test states, benchmarks/results/step5_lip/open_loop.json, pinned, alone): median / max gap to
+  the best known optimum: control 0.18 / 0.60 %, gamma 10 2.6 / 10.2 % (before revival) and 3.8 / 13.3 %, gamma 20
+  0.51 / 1.87 %, gamma 30 0.63 / 1.75 %. All plans valid. Raw slope sits at the bound for 10 and 20 (9.9, 19.0 max);
+  for 30 max 24.6 (control 29). Plan input slope max: control 72, bounded 41-50 (proposition: the moving set adds
+  slope). Time 5.0-5.4 ms mean, max <= 8.5 ms.
+- **Closed loop** (100 test states x 8 s, cost level 25, 3 pinned jobs in parallel; control = results/step5_cl300_cert
+  part0): every network kept the limits (max |x2| <= 3.4998), the decrease, 0 check failures, all in X0(25).
+  Realized cost vs control (median / max): gamma 20 +0.26 / +0.72 %, gamma 30 +0.24 / +0.88 %, gamma 10 +1.8 /
+  +7.1 % and +2.3 / +7.6 %. **Acceptance**: control 93.5 % (worst run 67 %), gamma 20 99.4 % (98 %), gamma 30
+  99.0 % (91 %), gamma 10 72-75 % (worst runs 0-20 %; first plan rejected in 19-28 % of runs: worse than the
+  uniform-grid optimum). One seed per network: the acceptance gain is not yet separated from training noise.
+- **Robustness** (results/step5_robust, 50 states x 5 s): no gain from the bound. Runs violating 3.5 (of 50) and
+  largest excess, network alone: noise 1 %: control 5 / 0.12, bounded 7-9 / 0.13-0.16; noise 3 %: control 7 / 0.36,
+  bounded 7-10 / 0.43-0.47; gain -10 %: 8 / 0.20 vs 8-10 / 0.18-0.22; plant 5 % faster: 8 / 0.09 vs 8-10 /
+  0.08-0.09. The acceptance rule changes counts by at most one run. Nominal: no violation anywhere.
+- **Proposed decision (to confirm with the user):** keep the unbounded network as the main one; the bound gives no
+  guarantee and no robustness; gamma = 20 is a possible alternative (higher acceptance for ~0.3 % cost); drop
+  gamma = 10. Robustness to noise would need tightened constraints in the plan, not a smoother policy.

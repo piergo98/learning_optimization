@@ -100,6 +100,13 @@ So, from now on:
 - When a job is killed by the cap, report it as such (with the measured peak) and reduce batch size or
   parallelism; don't simply raise the cap.
 
+## Timing (online budget δ_min = 10 ms)
+
+The CPU (i9-13900HX) is hybrid: cores 0–15 are performance cores, 16–31 efficiency cores. A one-thread job
+lands on either, and a plan takes ~5 ms on a performance core but ~15 ms on an efficiency core (measured
+2026-12-07, same code). **Pin every timing run to a performance core** (`taskset -c 2 ...`; parallel jobs on
+different physical cores 2, 4, 6, ...) and run clean timings with nothing else running.
+
 ## Gotchas
 
 - **One cost, one decoder.** Training, validation, simulator and benchmark all go through

@@ -561,7 +561,50 @@ So the raw bound $\gamma$ transfers to the plan only where the projection is ina
 %=====================================================================
 \section{Lipschitz-bounded networks with the projection layer}\label{sec:lipstudy}
 %=====================================================================
-\textit{In progress (part B, decisions.md 2026-12-08): sandwich networks with $\gamma\in\{10,20,30\}$ trained with the recipe of the projection network; accuracy, closed loop, robustness to measurement noise and model error.}
+\paragraph{Setup.} Sandwich networks~\cite{wang2023direct} with raw-output bound $\gamma\in\{10,20,30\}$ (state scaled by the box half-widths), trained with exactly the recipe of the unbounded projection network (the control): penalty-free pretraining (1500 epochs), projection layer (150 epochs), projection layer with the dead-phase revival term (150 epochs); one seed each. $\gamma=30$ is about the largest raw slope of the control, so it is barely active. For $\gamma=10$ the revival stage kept its first checkpoint (it became unstable: the network left on average 16 of 40 phases at $\dmin$ before that stage, and pulling them back cost accuracy), so both $\gamma=10$ networks are reported. Everything below is \emph{sampled}; nothing here is certified, and Theorem~\ref{thm:full} holds for every network alike (the network does not enter it).
+
+\begin{center}\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+ & control & $\gamma=10$ (before rev.) & $\gamma=10$ & $\gamma=20$ & $\gamma=30$\\
+\midrule
+open loop, gap to best known optimum (median / max) & 0.18 / 0.60\,\% & 2.6 / 10.2\,\% & 3.8 / 13.3\,\% & 0.51 / 1.87\,\% & 0.63 / 1.75\,\%\\
+raw slope (median / max) & 23 / 29 & 9.9 / 9.9 & 9.9 / 9.9 & 17.6 / 19.0 & 22.1 / 24.6\\
+plan slope, inputs (median / max) & 16 / 72 & 9.1 / 41 & 9.1 / 50 & 13.4 / 50 & 13.2 / 48\\
+plan slope, durations (median / max) & 0.90 / 1.42 & 0.45 / 1.07 & 0.56 / 1.31 & 0.63 / 1.06 & 0.80 / 1.50\\
+time per plan, mean / max (ms) & 5.0 / 8.7$^\ast$ & 5.1 / 7.6 & 5.1 / 7.7 & 5.4 / 8.5 & 5.4 / 8.5\\
+closed loop, cost vs control (median / max) & -- & +1.8 / +7.1\,\% & +2.3 / +7.6\,\% & +0.26 / +0.72\,\% & +0.24 / +0.88\,\%\\
+closed loop, candidate accepted (mean / worst run) & 93.5 / 67\,\% & 75 / 20\,\% & 72 / 0\,\% & 99.4 / 98\,\% & 99.0 / 91\,\%\\
+\bottomrule
+\end{tabular}}
+\end{center}
+Open loop: 100 test states, valid plans in all cases. Slopes: autograd Jacobian (raw) and finite differences through the layer (plan, two directions per state). Time: one thread pinned to a performance core, nothing else running; $^\ast$ excluding one 84\,ms call, the one-time creation of the solver instance (maximum from a repeated pinned timing on 200 states). The control's closed-loop runs are those of \Cref{sec:proof} (same states and settings). Closed loop: 100 test states $\times$ 8\,s, rows with cost level 25, acceptance rule of \Cref{sec:proof}: for every network the limits held ($\max|x_2|\le 3.4998$), the decrease held at every step (up to rounding, $10^{-13}$), no independent-check failure, all starting states in $X_0(25)$, terminal plan never needed.
+
+\paragraph{Robustness} (\texttt{benchmarks/step5\_robust.py}, 50 test states $\times$ 5\,s, not covered by Theorem~\ref{thm:full}). Measurement noise with standard deviation 1\,\% and 3\,\% of the box half-widths, input gain $-10\,\%$, plant 5\,\% faster; with the acceptance rule (all quantities evaluated at the measured state) and with the network alone. Runs with $|x_2|>3.5$ out of 50, and largest excess:
+
+\begin{center}\small
+\begin{tabular}{lccccc}
+\toprule
+ & control & $\gamma=10$ (before rev.) & $\gamma=10$ & $\gamma=20$ & $\gamma=30$\\
+\midrule
+noise 1\,\% & 5, 0.12 & 8, 0.14 & 9, 0.13 & 7, 0.16 & 8, 0.16\\
+noise 3\,\% & 7, 0.36 & 9, 0.43 & 10, 0.43 & 9, 0.47 & 7, 0.46\\
+gain $-10\,\%$ & 8, 0.20 & 9, 0.18 & 10, 0.20 & 9, 0.20 & 8, 0.22\\
+plant 5\,\% faster & 8, 0.09 & 9, 0.08 & 10, 0.08 & 8, 0.09 & 8, 0.08\\
+\bottomrule
+\end{tabular}
+\end{center}
+(network alone; with the acceptance rule the counts differ by at most one run and the excess by at most 0.02.) Nominal runs: no violation for any network.
+
+\paragraph{Findings.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{Accuracy.} The bound costs accuracy, smoothly in $\gamma$: $\gamma=20,30$ lose about 0.3--0.4 points of median gap (0.25\,\% in closed-loop cost); $\gamma=10$ is clearly too tight (2--4\,\% median, up to 13\,\%) and also degrades training (dead phases, unstable revival).
+\item \textbf{Plan slope.} The bound lowers the plan slope less than the raw slope: for $\gamma=10$ the inputs still reach slope 41--50, as the continuity proposition predicts (the moving valid set adds slope where the projection acts).
+\item \textbf{Acceptance.} With $\gamma=20,30$ the candidate is accepted in 99\,\% of the steps (control 93.5\,\%, worst run 67\,\%). A smoother policy agrees better with its own shifted plan, so the warm-start comparison rejects it less often. This is the one clear benefit; with one seed per network it is not yet separated from training noise.
+\item \textbf{Robustness.} No improvement: under noise and model error the bounded networks violate the limits in as many runs, by as much or more (3\,\% noise: 0.43--0.47 against 0.36). Robustness to noise needs tightened constraints in the plan, not a smoother policy.
+\item \textbf{Time.} Equal within the measurement (5--6\,ms on a performance core; caching of the sandwich matrices at inference removes the extra cost).
+\end{itemize}
+\textbf{Conclusion (proposed).} The Lipschitz bound is not needed for any guarantee and does not buy robustness; the unbounded network stays the main one. $\gamma=20$ is a reasonable alternative when a higher acceptance rate (fewer fallbacks to the shifted plan) is worth 0.3\,\% of cost; $\gamma=10$ is dropped.
 
 %=====================================================================
 \section{Positioning with respect to the literature}\label{sec:review}
