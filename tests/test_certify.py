@@ -57,3 +57,40 @@ def test_terminal_level_certified(prob):
 
 def test_cost_bound_hypothesis(prob):
     assert cost_bound_certificate(prob)["ok"]
+
+
+def test_terminal_set_meets_limit_in_continuous_time(prob):
+    """From every x in X_f, u = Kx held for any t in [0, delta_max] keeps |x2(t)| <= 3.5 (dense in t, exact over
+    the ellipsoid) and |Kx| <= 10."""
+    import scipy.linalg as sl
+    sc = StateConstraints(prob, n_check=10, cost_level=25.0)
+    A, B, K = prob.A[0], prob.B[0], prob.K_term
+    Einv = np.linalg.inv(prob.E)
+    Z = np.zeros((4, 4))
+    Z[:3, :3], Z[:3, 3:] = A, B
+    worst = 0.0
+    for t in np.linspace(0, prob.delta_max, 2001):
+        Mt = sl.expm(Z * t)
+        c = (Mt[:3, :3] + Mt[:3, 3:] @ K)[1]
+        worst = max(worst, np.sqrt(sc.terminal_alpha * c @ Einv @ c))
+    assert worst <= 3.5
+    assert np.sqrt(sc.terminal_alpha * K[0] @ Einv @ K[0]) <= 10
+
+
+def test_shifted_plans_valid_with_cost_level_rows(prob):
+    """Recursive feasibility (Lemma shift) with the rigorous rows, 10 consecutive shifts from solver plans."""
+    import torch
+    from src.closed_loop import shift_plan
+    from src.constrained_solver import ConstrainedSolver
+    sc = StateConstraints(prob, n_check=10, cost_level=25.0)
+    cs = ConstrainedSolver(prob, n_check=10, sc=sc)
+    for x in (np.array([0.55, -2.76, -5.51]), np.array([-1.2, 3.0, 2.0])):
+        r = cs.solve(x)
+        u, d = torch.tensor(r['u'][None]), torch.tensor(r['delta'][None])
+        xt = torch.tensor(x[None])
+        for _ in range(10):
+            assert cs.check_plan(u[0].numpy(), d[0].numpy(), xt[0].numpy(), tol=1e-9)['ok']
+            assert cs.ocp.cost(u, d, xt)[0] <= 25.0
+            x_next = cs.ocp.rollout(u, d, xt)[:, 1]
+            u, d = shift_plan(prob, cs.ocp, xt, u, d)
+            xt = x_next

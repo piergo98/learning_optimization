@@ -87,12 +87,11 @@ def reachable_abs_bound(prob: CLQRProblem, box: Optional[Tuple[np.ndarray, np.nd
 def cost_state_bound(prob: CLQRProblem, cost_level: float) -> np.ndarray:
     """X_k with |x_k(t)| <= X_k at every time t of every plan (any |u|, any durations) whose cost J <= cost_level.
 
-    Rigorous (up to floating point). The cost still to come from time t is
-        1/2 int_t^T (x'Qx + u'Ru) ds + 1/2 x(T)'E x(T) >= 1/2 x(t)' P(T - t) x(t),
-    the value of the unconstrained continuous-input LQ problem over the remaining time, where P solves the
-    Riccati equation backward from P(0) = E. If E >= P_inf (stabilizing algebraic Riccati solution), the
-    comparison principle for the Riccati flow gives P(s) >= P_inf for all s >= 0. Hence x(t)'P_inf x(t) <= 2 J
-    and |x_k(t)| <= sqrt(2 J (P_inf^-1)_kk) (max of a coordinate over an ellipsoid). Raises if E >= P_inf fails.
+    Rigorous (up to floating point). With P = P_inf (stabilizing algebraic Riccati solution), completing the
+    square gives d/dt (x'Px) = -x'Qx - u'Ru + (u + R^-1 B'Px)' R (u + R^-1 B'Px) >= -x'Qx - u'Ru for ANY input, so
+        1/2 int_t^T (x'Qx + u'Ru) ds + 1/2 x(T)'E x(T) >= 1/2 x(t)' P x(t)    if E >= P.
+    Hence x(t)'P x(t) <= 2 J and |x_k(t)| <= sqrt(2 J (P^-1)_kk) (max of a coordinate over an ellipsoid).
+    Raises if E >= P_inf fails.
     """
     if len(prob.A) != 1:
         raise NotImplementedError("cost_state_bound is written for single-mode problems")

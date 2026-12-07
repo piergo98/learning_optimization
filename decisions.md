@@ -1106,3 +1106,19 @@ the statement); probabilistic = network alone (later, on the cart-pole). Done:
   Timing NOT clean (three jobs in parallel): step 5.6 ms mean, p99 <= 9.8 ms. Full test suite: 81 passed.
 - Trajectory files (`traj_*.npz`, 58 MB for 300 runs) are no longer committed; the one pushed in ca185f7 was
   removed from the index (still in history).
+
+## 2026-12-08 — Point 4a re-checked in depth (requested by the user)
+
+Line-by-line re-read of the proof against the code, plus independent adversarial checks (scratch scripts):
+- **Adversarial margin test:** maximize |x2| at random instants BETWEEN check points over plans meeting the rows,
+  |u| <= 10 and J <= 25 (convex program, cost constraint active, 40 cases): max 3.49995 <= 3.5. Without the cost
+  constraint (LP vertices, all with J > 25, outside the theorem): max 3.49909.
+- Shifted plans with the new rows: 60/60 valid (10 consecutive shifts from 6 solver plans). From X_f under the
+  terminal law, |x2(t)| <= 3.15 densely, |Kx| <= 2.17. Dense lmax D (4e4 points) <= -1e-6, consistent with the
+  certificate. The cost lower bound 1/2 x'P_inf x is nearly tight (solver plan 3.529 vs 3.528).
+- **Corrections to the write-up (no change to results):** (1) the cost-bound lemma now has a self-contained proof
+  by completing the square with the algebraic Riccati equation (no comparison theorem needed); (2) the curvature
+  lemma's inequality chain was worded backwards, fixed, and it states symmetric limits; (3) "membership checked
+  exactly" -> decided per state by solving the convex uniform-grid program (not sampling); (4) the code's
+  tolerances (rows 1e-8, terminal alpha(1+1e-8)) are stated: limit holds up to 1e-8, terminal level still below
+  the certified one. Tests added: terminal set in continuous time, shifted plans with the rigorous rows.
