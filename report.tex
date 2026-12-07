@@ -544,6 +544,25 @@ For fixed durations $J$ is a quadratic in $u$ with Hessian $\succeq\mathrm{blkdi
 \end{itemize}
 \end{remark}
 
+\paragraph{What a Lipschitz bound on the raw output gives.} Lipschitz-bounded (sandwich) networks~\cite{wang2023direct} bound the raw output: $\|(a,b)(x)-(a,b)(x')\|\le\gamma\|x-x'\|_s$, with $\|\cdot\|_s$ the norm scaled by the box half-widths.
+
+\begin{proposition}[Continuity of the layered policy]\label{prop:lipplan}
+Assume the normalized constraints are Lipschitz in $(x,\delta)$ on $\cU\times\mathcal X\times\Delta$ with constant $L_g$ (in $\|\cdot\|_s$ for $x$), and that along the policy the valid set has slack at least $s_0>0$: $\max_u\sigma(u;x,\delta(x))\ge s_0$ for $x\in\mathcal X$. Let $t=\|x-x'\|_s$ with $L_g(1+\gamma)t\le s_0/2$. Then $\|\delta(x)-\delta(x')\|\le\gamma t$ and
+\[
+\|u(x)-u(x')\|\ \le\ \gamma t+\Big(\tfrac{2D_uL_g(1+\gamma)\,t}{s_0}\,\big(d(a,S)+d(a,S')\big)\Big)^{1/2},
+\]
+with $a=a(x)$, $S=S(x,\delta(x))$, $S'=S(x',\delta(x'))$. In particular $\|u(x)-u(x')\|\le\gamma t$ when the raw input is valid at $x$ and the projection does not move it ($d(a,S)=d(a,S')=0$).
+\end{proposition}
+\begin{proof}
+$\Pi_\Delta$ is non-expansive. For $u$: $\|\Pi_S(a)-\Pi_{S'}(a')\|\le\|\Pi_{S'}(a)-\Pi_{S'}(a')\|+\|\Pi_S(a)-\Pi_{S'}(a)\|\le\gamma t+\big(h\,(d(a,S)+d(a,S'))\big)^{1/2}$ by non-expansiveness and \Cref{lem:moving}. The joint change of $(x,\delta)$ is at most $(1+\gamma)t$, so the constraints change by at most $\omega\le L_g(1+\gamma)t\le s_0/2$, and \Cref{lem:perturb} (with the joint modulus) gives $h\le D_u\omega/(s_0-\omega)\le 2D_uL_g(1+\gamma)t/s_0$.
+\end{proof}
+So the raw bound $\gamma$ transfers to the plan only where the projection is inactive; where it acts, the bound above is of square-root type and grows with $1/s_0$. Sampled on 150 test states, the unbounded step-5 network has raw slope at most $30$ (median $23$) but plan slope up to $72$ for the inputs (median $16$): the moving valid set adds slope. Whether a bound on the raw output nevertheless helps (accuracy, robustness to noise and model error) is measured in \Cref{sec:lipstudy}.
+
+%=====================================================================
+\section{Lipschitz-bounded networks with the projection layer}\label{sec:lipstudy}
+%=====================================================================
+\textit{In progress (part B, decisions.md 2026-12-08): sandwich networks with $\gamma\in\{10,20,30\}$ trained with the recipe of the projection network; accuracy, closed loop, robustness to measurement noise and model error.}
+
 %=====================================================================
 \section{Positioning with respect to the literature}\label{sec:review}
 %=====================================================================

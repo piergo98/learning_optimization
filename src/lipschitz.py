@@ -33,7 +33,29 @@ def cayley(W: torch.Tensor) -> torch.Tensor:
     return torch.cat([iIpA @ (I - A), -2 * V @ iIpA], dim=0)
 
 
-class SandwichFc(nn.Module):
+class _CachedQ(nn.Module):
+    """Caches Q = Cayley(alpha W / ||W||) for inference: only in eval mode with gradients disabled, cleared at every
+    train()/eval() switch and when parameters are loaded. Training and any gradient computation recompute Q."""
+
+    _cache = None
+
+    def _q(self):
+        if not self.training and not torch.is_grad_enabled():
+            if self._cache is None:
+                self._cache = cayley(self.alpha * self.weight / self.weight.norm()).detach()
+            return self._cache
+        return cayley(self.alpha * self.weight / self.weight.norm())
+
+    def train(self, mode: bool = True):
+        self._cache = None
+        return super().train(mode)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
+
+
+class SandwichFc(_CachedQ):
     """1-Lipschitz layer h -> sqrt(2) A' Psi sigma(sqrt(2) Psi^-1 B h + b) (times `scale` on the input)."""
 
     def __init__(self, fin: int, fout: int, activation: str = 'tanh', scale: float = 1.0):
@@ -48,14 +70,14 @@ class SandwichFc(nn.Module):
         self.fout = fout
 
     def forward(self, x):
-        Q = cayley(self.alpha * self.weight / self.weight.norm())        # (fout, fin + fout)
+        Q = self._q()                                                     # (fout, fin + fout)
         A, B = Q[:, :self.fout], Q[:, self.fout:]
         z = F.linear(self.scale * x, B) * torch.exp(-self.psi) * math.sqrt(2) + self.bias
         z = self.act(z) * torch.exp(self.psi)
         return math.sqrt(2) * F.linear(z, A.T)
 
 
-class SandwichLin(nn.Module):
+class SandwichLin(_CachedQ):
     """Linear layer y = scale * B x + bias with ||B||_2 <= 1."""
 
     def __init__(self, fin: int, fout: int, scale: float = 1.0):
@@ -68,7 +90,7 @@ class SandwichLin(nn.Module):
         self.fout = fout
 
     def forward(self, x):
-        Q = cayley(self.alpha * self.weight / self.weight.norm())
+        Q = self._q()
         return F.linear(self.scale * x, Q[:, self.fout:]) + self.bias
 
 

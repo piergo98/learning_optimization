@@ -34,7 +34,7 @@ from src.train_step5 import build, plan
 def load(path):
     with open(os.path.splitext(path)[0] + '.json') as fh:
         meta = json.load(fh)
-    net = build(meta['layer_sizes'][1:-1])
+    net = build(meta['layer_sizes'][1:-1], lipschitz_gamma=meta.get('lipschitz_gamma'))
     net.load_state_dict(torch.load(path))
     net.eval()
     return net, meta

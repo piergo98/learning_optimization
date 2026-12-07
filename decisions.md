@@ -1145,3 +1145,23 @@ Line-by-line re-read of the proof against the code, plus independent adversarial
   norm 5e-3, slacks ~0.3), existence only; open whether an epsilon-optimal continuous policy exists for the joint
   (u, delta) problem (epsilon-optimal set not convex, selection theorems do not apply); slacks sampled, not
   certified over the region. Tests: `tests/test_approximation.py` (5); full suite 88 passed.
+
+## 2026-12-08 — Part B started: Lipschitz-bounded networks with the projection layer
+
+- **Recap of 2026-12-03:** sandwich layers (Wang & Manchester 2023 = LipKernel for MLPs) bound the raw output by
+  construction; their only theoretical role was the grid certificate (dropped). Kept as an option, to be judged on
+  data (accuracy, robustness). Step-5 networks so far are unbounded.
+- **Theory (report.tex, Prop. "Continuity of the layered policy"):** with raw bound gamma, durations are
+  gamma-Lipschitz; inputs satisfy ||u - u'|| <= gamma t + sqrt(2 D_u L_g (1+gamma) t (d(a,S)+d(a,S')) / s0)
+  (moving-set lemma + perturbation lemma): gamma transfers to the plan only where the projection is inactive.
+  Sampled on the unbounded network: raw slope median 23 / max 30 (box units), plan input slope median 16 / max 72.
+- **Choice of gamma:** 10 (active), 20, 30 (about the unbounded network's maximum raw slope). The 3 Dec values were
+  for |u| <= 1; here |u| <= 10.
+- **Trainings** (`logs/runs/lip_pipeline.sh`): exactly the recipe of s5_proj_rev01 (control): pretrain 1500 epochs
+  (penalty layer, no penalty) -> projection 150 epochs -> projection 150 epochs + revival 0.1; seed 0; default
+  rows (as the control). Probe: 3 s/epoch alone, 1.1 GB; three in parallel ~4.3 s/epoch.
+- Code: `--lipschitz` in src/train_step5.py; eval-mode cache of the sandwich matrices (src/lipschitz.py, cleared on
+  train/eval switch and load; test added) so online timing is not inflated by the matrix inversions;
+  `benchmarks/step5_lip_eval.py` (open loop vs best known optimum, slopes, time); `benchmarks/step5_robust.py`
+  (closed loop with measurement noise 1 % / 3 % of the box, input gain -10 %, plant 5 % faster; with the
+  acceptance rule and network alone; NOT covered by Theorem 1).

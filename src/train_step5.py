@@ -37,10 +37,12 @@ def step5_problem():
                               u_max=STEP5['u_max'], x2_limit=STEP5['x2_limit'])
 
 
-def build(hidden, activation='tanh'):
+def build(hidden, activation='tanh', lipschitz_gamma=None):
+    """lipschitz_gamma: sandwich network (src/lipschitz.py) with ||raw(x_a) - raw(x_b)|| <= gamma ||(x_a - x_b)/s||,
+    s = half-widths of the starting box (bound on the raw output, before the layer)."""
     prob = step5_problem()
     return SwiLinNN([prob.n] + list(hidden) + [prob.N * (prob.m + 1)], n_phases=prob.N, activation=activation,
-                    problem=prob, zero_u_at_origin=True, decoder='clip')
+                    problem=prob, zero_u_at_origin=True, decoder='clip', lipschitz_gamma=lipschitz_gamma)
 
 
 def plan(net, sc, x0, layer, elastic=True, with_guard=True, anchor=None):
@@ -150,6 +152,7 @@ def main(argv=None):
     ap.add_argument('--threads', type=int, default=4)
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--data', default='data/step5/states.npz')
+    ap.add_argument('--lipschitz', type=float, default=None, help='Lipschitz bound gamma of the raw output')
     args = ap.parse_args(argv)
     warnings.filterwarnings('ignore')
     torch.set_num_threads(args.threads)
@@ -157,7 +160,7 @@ def main(argv=None):
     rng = np.random.default_rng(args.seed)
     data = np.load(args.data)
     Xtr, Xval = data['train'], data['val'][:args.n_val]
-    net = build(args.hidden)
+    net = build(args.hidden, lipschitz_gamma=args.lipschitz)
     if args.init_from:
         net.load_state_dict(torch.load(args.init_from))
     sc = StateConstraints(net.problem, n_check=int(data['n_check']))
@@ -166,7 +169,7 @@ def main(argv=None):
     E = torch.as_tensor(net.problem.E, dtype=torch.float64)
     meta = dict(N=40, delta_min=STEP5['delta_min'], terminal=STEP5['terminal'], u_max=STEP5['u_max'],
                 x2_limit=STEP5['x2_limit'], layer_sizes=net.layer_sizes, activation='tanh', zero_u_at_origin=True,
-                decoder_kind='clip', step5_layer=args.layer, n_check=int(data['n_check']), args=vars(args))
+                decoder_kind='clip', step5_layer=args.layer, lipschitz_gamma=args.lipschitz, n_check=int(data['n_check']), args=vars(args))
     os.makedirs('models', exist_ok=True)
     os.makedirs(f'logs/{args.name}', exist_ok=True)
     hist, best = [], np.inf

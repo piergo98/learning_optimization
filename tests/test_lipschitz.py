@@ -155,3 +155,31 @@ def test_network_with_clip_decoder():
     dz = torch.cat([(ua - ub).reshape(200, -1), da - db], 1).norm(dim=1)
     dx = ((x[:200] - x[200:]) / S).norm(dim=1).double()
     assert torch.all(dz <= 10.0 * dx * (1 + 1e-4))
+
+
+def test_cached_inference_matches_and_is_invalidated():
+    """The eval-mode cache of the sandwich matrices gives the same output, and is cleared by train()/eval() and by
+    load_state_dict (a stale cache would silently use old weights)."""
+    import torch
+    from src.lipschitz import LipschitzMLP
+    torch.manual_seed(0)
+    net = LipschitzMLP(3, [16, 16], 5, 10.0, torch.ones(3))
+    x = torch.randn(7, 3)
+    net.eval()
+    with torch.no_grad():
+        y_ref = net(x)
+        y_cached = net(net.input_scale * 0 + x)                 # second call uses the cache
+    assert torch.allclose(y_ref, y_cached)
+    other = LipschitzMLP(3, [16, 16], 5, 10.0, torch.ones(3))
+    net.load_state_dict(other.state_dict())
+    with torch.no_grad():
+        assert torch.allclose(net(x), other.eval()(x))
+    net.train()
+    opt = torch.optim.SGD(net.parameters(), lr=0.1)
+    net(x).sum().backward()
+    opt.step()
+    net.eval()
+    with torch.no_grad():
+        y_new = net(x)
+    net.train()
+    assert torch.allclose(y_new, net(x).detach(), atol=1e-6)    # uncached training-mode output agrees
