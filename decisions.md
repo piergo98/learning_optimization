@@ -1061,3 +1061,14 @@ conservative w.r.t. the exact continuous-time limit; (iv) existence, not a train
   - time per full step (one thread): mean 5.1 ms, p99 ≤ 8.4 ms in every run; 0.003 % of steps over 10 ms. Max
     67 ms after the first step (probably solver-instance creation for a new constraint size, e.g. in the guard
     step: not verified); 86 ms at the very first step (setup).
+
+## 2026-12-07 — Second system: linearized cart-pole (decided with the user)
+
+The second system is the cart-pole **linearized around the upright position** (linear, unstable, 4 states,
+track-length state limit), not the nonlinear cart-pole: the exact cost and the convexity of the valid input set
+for fixed durations (needed by the projection layer) rely on linear dynamics; a nonlinear plant would need
+piecewise-affine models. Testing on the nonlinear plant is at most a final robustness experiment.
+Theory framing re-checked against the 2026-12-03 decisions: deterministic part = Theorem 1 (network + filter, any
+candidate), made rigorous; probabilistic part = statistical validation of the network alone (phases A–C), final
+run on the cart-pole; no state-space grid. The one-dimensional checks over the phase length belong to the terminal
+ingredients of Theorem 1, not to a certificate of the network.
