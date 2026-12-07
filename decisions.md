@@ -951,3 +951,38 @@ with or without the layer; (ii) where S has no interior a small δ error can mak
 (iii) "valid" means the tightened constraints (check points + margins, δ ≥ δ_min, terminal set), slightly
 conservative w.r.t. the exact continuous-time limit; (iv) existence, not a training guarantee. The gauge's factor
 ‖z‖∞/γ can enlarge errors; the projection's cannot.
+
+## 2026-12-07 — Step-5 closed loop matched to Theorem 1 (rule 4) and full-step timing
+
+- **Rule 4 added** to `benchmarks/step5_eval.closed_loop`. Fallback = shifted plan z+; on X_f, if J(z+) > ½x'Ex,
+  the terminal plan z_f (u = Kx held on z+'s grid) instead. This gives W ≤ ½x'Ex on X_f, the upper bound used
+  for exponential stability. New test `test_terminal_plan_valid_and_bounded_on_terminal_set`: 20 random states
+  of X_f with random admissible grids give a valid z_f with J(z_f) ≤ ½x'Ex. Passes. Full suite: 71 passed.
+- **The first timing including the acceptance check failed the budget.** Candidate 7.9 ms + check 12.1 ms =
+  20 ms mean for projection, and every step was over 10 ms. Causes: the check recomputed the rows (3.3 ms), rolled
+  out and costed the shifted plan (2.2 ms), and built and checked z_f at every step in X_f (5.5 ms).
+- **Fixes (all exact, no approximation):**
+  - (a) the layer returns its row residuals, terminal value q and end state, and the check uses them (rows are
+    recomputed only for the penalty layer);
+  - (b) J(z+; x+) = J(z; x) − ℓ₀ − ½x_N'Ex_N + ℓ(x_N, Kx_N, δ₀) + ½x_{N+1}'Ex_{N+1} (one phase of algebra);
+  - (c) z_f is built only when J(z+) > ½x'Ex;
+  - (d) projection shortcut: if the raw output is strictly inside S, then u = raw output with identity
+    derivative, and the quadratic program is skipped.
+
+  A slow independent check of every applied plan (rows + terminal + full cost) still runs, untimed.
+- **Results, 30 test states × 8 s, one thread** (`benchmarks/results/step5_eval_rule4/`):
+
+  | | candidate mean | check mean | step mean / p99 / max after 1st step | steps > 10 ms | first step |
+  |---|---|---|---|---|---|
+  | projection | 5.6 ms | 1.4 ms | 6.9 / ≤ 10.2 / 10.6 ms | 0.44 % | 109 ms (one-time setup) |
+  | gauge | 10.6 ms | 1.4 ms | 12.0 / ≤ 50 / 18.9 ms | nearly all | 122 ms |
+  | penalty | 1.4 ms | 5.3 ms | 6.8 / ≤ 8.5 / 35.6 ms | 0.03 % | — |
+
+  - Costs, acceptance (projection 96 %, gauge 39 %, penalty 98 %), max |x2| and decrease are identical to the
+    earlier run, as expected from exact shortcuts.
+  - Independent verification: 0 failures.
+  - z_f was never needed (0 % of steps), but W ≤ ½x'Ex held on X_f (worst −6e-9).
+  - The first-step outlier is one-time setup (solver instance creation); it can be done at start-up.
+  - The remaining projection steps over 10 ms (0.44 %) are Python overhead; a compiled implementation is
+    expected to remove them, but this has not been measured.
+  - The gauge stays over budget.

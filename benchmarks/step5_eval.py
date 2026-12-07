@@ -24,8 +24,9 @@ import numpy as np
 import scipy.linalg as sl
 import torch
 
-from src.closed_loop import shift_plan
+from src.closed_loop import shift_plan, terminal_plan
 from src.constrained_solver import ConstrainedSolver
+from src.constraints import uniform_grid
 from src.terminal import stage_matrix
 from src.train_step5 import build, plan
 
@@ -74,47 +75,105 @@ def open_loop(net, layer, cs, X, solver=None):
     return out
 
 
-def closed_loop(net, layer, cs, x0, t_final, dense=20):
+def _phase(p, d0):
+    """Phi, Gamma and stage matrix of one phase of length d0 (numpy)."""
+    from src.optimal_control import phase_matrices_numpy
+    Phi, Gam, L, M, Lam = phase_matrices_numpy(p.A[0], p.B[0], p.Q, d0)
+    Tt = np.block([[L, M], [M.T, Lam + d0 * p.R]])
+    return Phi, Gam, 0.5 * (Tt + Tt.T)
+
+
+def closed_loop(net, layer, cs, x0, t_final, dense=20, verify=True):
+    """Receding horizon with the acceptance rule of the report (Sec. 3, rules 1-4).
+
+    Fallback z_bar = shifted previous plan z+ (valid by shift invariance of the tightened rows); on the terminal
+    set X_f, if J(z+) > 1/2 x'Ex, the terminal plan z_f (u = K x held on z+'s grid, J(z_f) <= 1/2 x'Ex) instead
+    (rule 4: gives W <= 1/2 x'Ex on X_f, the upper bound for exponential stability). The network plan is applied
+    iff it is valid and J <= J(z_bar).
+    Timed per step: candidate (network + layer) and filter. The filter reuses what is already known: validity
+    of the candidate from the layer's own row residuals (rows recomputed only for the penalty layer), J(z+) by
+    one-phase algebra from the previous plan's cost and end state, z_f only when needed.
+    verify=True additionally runs the slow independent check of every applied plan (not timed) and logs
+    disagreements.
+    """
     p = cs.prob
-    A, B = p.A[0], p.B[0]
+    A, B, K = p.A[0], p.B[0], p.K_term
+    E, alpha = p.E, cs.sc.terminal_alpha
     f = candidate_fn(net, cs.sc, layer)
     x, t, prev = np.asarray(x0, float), 0.0, None
-    log = dict(W=[], ell=[], acc=[], tc=[], d0=[])
+    log = dict(W=[], ell=[], acc=[], tc=[], tf=[], d0=[], term=[], in_xf=[], w_over=[], bad=[])
     peak = abs(x[1])
     traj_t, traj_x, traj_u = [0.0], [x.copy()], []
     Z = np.zeros((4, 4))
     Z[:3, :3], Z[:3, 3:] = A, B
+
+    def cost(u, d, x):
+        return float(cs.ocp.cost(torch.tensor(np.asarray(u)[None]), torch.tensor(np.asarray(d)[None]),
+                                 torch.tensor(x[None]))[0])
+
     while t < t_final:
         t0 = time.perf_counter()
         u, d, info = f(x)
-        tc = time.perf_counter() - t0
-        valid = bool(np.all(np.isfinite(u))) and cs.check_plan(u, d, x, tol=1e-8)['ok']
-        Jc = float(cs.ocp.cost(torch.tensor(u[None]), torch.tensor(d[None]), torch.tensor(x[None]))[0]) \
-            if valid else np.inf
-        if prev is None:
-            if valid:
-                acc = True
-            else:
-                u, d, ok = cs.uniform_qp(x)
-                Jc = float(cs.ocp.cost(torch.tensor(u[None]), torch.tensor(d[None]), torch.tensor(x[None]))[0])
-                acc = False
-            W = Jc
+        t1 = time.perf_counter()
+        # --- filter
+        if not np.all(np.isfinite(u)):
+            valid = False
+        elif 'row_viol' in info:
+            valid = float(info['row_viol'][0]) <= 1e-8 and float(info['q'][0]) <= alpha * (1 + 1e-8)
+            xN_c = info['xN'][0].numpy()
         else:
-            us, ds = shift_plan(p, cs.ocp, torch.tensor(prev[2][None]), torch.tensor(prev[0][None]),
-                                torch.tensor(prev[1][None]))
-            us, ds = us[0].numpy(), ds[0].numpy()
-            Js = float(cs.ocp.cost(torch.tensor(us[None]), torch.tensor(ds[None]), torch.tensor(x[None]))[0])
-            acc = valid and Jc <= Js + 1e-12
-            if not acc:
-                u, d = us, ds
-            W = Jc if acc else Js
+            valid = cs.check_plan(u, d, x, tol=1e-8)['ok']
+            xN_c = None
+        Jc = cost(u, d, x) if valid else np.inf
+        if valid and xN_c is None:
+            xN_c = cs.ocp.rollout(torch.tensor(u[None]), torch.tensor(d[None]), torch.tensor(x[None]))[0, -1].numpy()
+        in_xf = float(x @ E @ x) <= alpha
+        bound = 0.5 * float(x @ E @ x)
+        fb = None                                           # (u, d, J, xN, is_terminal)
+        if prev is not None:
+            u_p, d_p, x_p, J_p, xN_p = prev
+            Phi0, Gam0, T0 = _phase(p, d_p[0])
+            z0 = np.r_[x_p, u_p[0]]
+            uK = K @ xN_p
+            zN = np.r_[xN_p, uK]
+            xN1 = Phi0 @ xN_p + Gam0 @ uK
+            J_s = J_p - 0.5 * z0 @ T0 @ z0 - 0.5 * xN_p @ E @ xN_p + 0.5 * zN @ T0 @ zN + 0.5 * xN1 @ E @ xN1
+            fb = (np.vstack([u_p[1:], uK[None]]), np.r_[d_p[1:], d_p[0]], J_s, xN1, False)
+        if in_xf and (fb is None or fb[2] > bound):
+            grid = torch.tensor((fb[1] if fb is not None else uniform_grid(p))[None])
+            uf, df = terminal_plan(p, cs.ocp, torch.tensor(x[None]), grid)
+            uf, df = uf[0].numpy(), df[0].numpy()
+            xNf = cs.ocp.rollout(torch.tensor(uf[None]), torch.tensor(df[None]), torch.tensor(x[None]))[0, -1].numpy()
+            fb = (uf, df, cost(uf, df, x), xNf, True)
+        tf = time.perf_counter() - t1
+        term_used = False
+        if fb is None:                                      # k = 0 outside X_f, invalid candidate
+            if valid:
+                acc, W, xN = True, Jc, xN_c
+            else:
+                u, d, _ = cs.uniform_qp(x)
+                Jc = cost(u, d, x)
+                xN = cs.ocp.rollout(torch.tensor(u[None]), torch.tensor(d[None]), torch.tensor(x[None]))[0, -1].numpy()
+                acc, W = False, Jc
+        else:
+            acc = valid and Jc <= fb[2] + 1e-12
+            if acc:
+                W, xN = Jc, xN_c
+            else:
+                u, d, W, xN, term_used = fb
+        if verify:                                          # independent check of the applied plan (not timed)
+            log['bad'].append(not cs.check_plan(u, d, x, tol=1e-7)['ok'] or abs(cost(u, d, x) - W) > 1e-8 * max(1, W))
         d0, u0 = float(d[0]), np.asarray(u[0]).reshape(-1)
         z = np.r_[x, u0]
         log['W'].append(W)
         log['ell'].append(0.5 * z @ stage_matrix(p, d0) @ z)
         log['acc'].append(acc)
-        log['tc'].append(tc)
+        log['tc'].append(t1 - t0)
+        log['tf'].append(tf)
         log['d0'].append(d0)
+        log['term'].append(term_used)
+        log['in_xf'].append(in_xf)
+        log['w_over'].append(W - bound if in_xf else -np.inf)
         for s in range(1, dense + 1):
             Mt = sl.expm(Z * d0 * s / dense)
             xs = Mt[:3, :3] @ x + Mt[:3, 3:] @ u0
@@ -122,18 +181,28 @@ def closed_loop(net, layer, cs, x0, t_final, dense=20):
             traj_t.append(t + d0 * s / dense)
             traj_x.append(xs.copy())
         traj_u.append((t, t + d0, float(u0[0])))
-        prev = (np.asarray(u).reshape(p.N, p.m), np.asarray(d), x.copy())
+        prev = (np.asarray(u).reshape(p.N, p.m), np.asarray(d), x.copy(), W, np.asarray(xN))
         x = xs
         t += d0
     W, ell = np.array(log['W']), np.array(log['ell'])
     dec = W[1:] - (W[:-1] - ell[:-1])
+    tc, tf = np.array(log['tc']), np.array(log['tf'])
+    st = tc + tf
     return dict(steps=len(W), max_abs_x2=float(peak), realized=float(ell.sum()), W0=float(W[0]),
                 accepted=float(np.mean(log['acc'])), first_accepted=bool(log['acc'][0]),
+                terminal_plan_used=float(np.mean(log['term'])), in_xf_share=float(np.mean(log['in_xf'])),
+                max_W_minus_terminal_bound=float(np.max(log['w_over'])),
+                verify_failures=int(np.sum(log['bad'])),
                 max_decrease_violation=float(dec.max()) if len(dec) else 0.0,
-                t_candidate_mean=float(np.mean(log['tc'])), t_candidate_max=float(np.max(log['tc'])),
+                t_candidate_mean=float(tc.mean()), t_candidate_max=float(tc.max()),
+                t_filter_mean=float(tf.mean()), t_filter_max=float(tf.max()),
+                t_step_mean=float(st.mean()), t_step_max=float(st.max()),
+                t_step_max_after_first=float(st[1:].max()) if len(st) > 1 else float(st.max()),
+                t_step_p99=float(np.quantile(st, 0.99)),
+                t_step_over_budget=float(np.mean(st > p.delta_min)),
                 final_norm=float(np.linalg.norm(x)),
                 traj=dict(t=np.array(traj_t), x=np.array(traj_x), u=np.array(traj_u), acc=np.array(log['acc']),
-                          W=W, ell=ell))
+                          W=W, ell=ell, tc=tc, tf=tf, d0=np.array(log['d0'])))
 
 
 def main(argv=None):
@@ -144,6 +213,7 @@ def main(argv=None):
     ap.add_argument('--t-final', type=float, default=8.0)
     ap.add_argument('--threads', type=int, default=4)
     ap.add_argument('--out', default='benchmarks/results/step5_eval')
+    ap.add_argument('--skip-open', action='store_true')
     ap.add_argument('--layer-override', default=None, help='evaluate a model with another output layer')
     args = ap.parse_args(argv)
     warnings.filterwarnings('ignore')
@@ -158,7 +228,7 @@ def main(argv=None):
         layer = args.layer_override or meta['step5_layer']
         cs = ConstrainedSolver(net.problem, n_check=meta['n_check'])
         name = os.path.splitext(os.path.basename(path))[0] + ('' if not args.layer_override else f'@{layer}')
-        ol = open_loop(net, layer, cs, X[:args.n_open], solver)
+        ol = {} if args.skip_open else open_loop(net, layer, cs, X[:args.n_open], solver)
         print(name, 'open loop', json.dumps(ol), flush=True)
         cl = [closed_loop(net, layer, cs, x0, args.t_final) for x0 in X[:args.n_closed]]
         trajs = [c.pop('traj') for c in cl]
@@ -172,6 +242,14 @@ def main(argv=None):
                    realized_over_W0_max=float(np.max(np.array(agg['realized']) / np.array(agg['W0']))),
                    t_candidate_mean=float(np.mean(agg['t_candidate_mean'])),
                    t_candidate_max=float(np.max(agg['t_candidate_max'])),
+                   t_filter_mean=float(np.mean(agg['t_filter_mean'])), t_filter_max=float(np.max(agg['t_filter_max'])),
+                   t_step_mean=float(np.mean(agg['t_step_mean'])), t_step_max=float(np.max(agg['t_step_max'])),
+                   t_step_p99_max=float(np.max(agg['t_step_p99'])),
+                   t_step_max_after_first=float(np.max(agg['t_step_max_after_first'])),
+                   verify_failures=int(np.sum(agg['verify_failures'])),
+                   t_step_over_budget=float(np.mean(agg['t_step_over_budget'])),
+                   terminal_plan_used=float(np.mean(agg['terminal_plan_used'])),
+                   max_W_minus_terminal_bound=float(np.max(agg['max_W_minus_terminal_bound'])),
                    final_norm_max=float(np.max(agg['final_norm'])))
         print(name, 'closed loop', json.dumps(cls), flush=True)
         results[name] = dict(layer=layer, open_loop=ol, closed_loop=cls, closed_loop_runs=cl)

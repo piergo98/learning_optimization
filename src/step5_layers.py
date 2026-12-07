@@ -150,7 +150,21 @@ def project(a: torch.Tensor, sd: SliceData, elastic: bool = False, rho: float = 
     """a (B, N*m) raw inputs -> (u (B, N*m), info). Differentiable in a and in sd's tensors (implicit)."""
     B, nu = a.shape
     outs, ok, tvals = [], [], []
+    with torch.no_grad():
+        # exact shortcut: a strictly inside S -> projection = a, derivative = identity (no quadratic program)
+        ad = a.detach().double()
+        inside = (torch.einsum('brj,bj->br', sd.G.detach(), ad) - sd.r.detach()).amax(1) < 0
+        inside &= ((ad - sd.ub).amax(1) < 0) & ((sd.lb - ad).amax(1) < 0)
+        if sd.r_const.shape[1]:
+            inside &= (sd.r_const.detach() >= 0).all(1)
+        if sd.alpha is not None:
+            inside &= sd.q(ad) < sd.alpha
     for b in range(B):
+        if bool(inside[b]):
+            outs.append(a[b].double())
+            ok.append(True)
+            tvals.append(torch.zeros((), dtype=torch.float64) + 0.0 * a[b].sum())
+            continue
         term = None
         if sd.alpha is not None:
             term = (sd.off[b].detach().numpy(), sd.Q[b].detach().numpy(), sd.E.numpy(), sd.alpha)

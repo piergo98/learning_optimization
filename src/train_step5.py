@@ -58,7 +58,8 @@ def plan(net, sc, x0, layer, elastic=True, with_guard=True):
     fn = project if layer == 'projection' else gauge
     kw = dict(elastic=elastic) if layer == 'projection' else {}
     a_in = a if layer == 'projection' else a / float(prob.u_ub[0])
-    u, li = fn(a_in, SliceData(sc, delta, x0), **kw)
+    sd = SliceData(sc, delta, x0)
+    u, li = fn(a_in, sd, **kw)
     info['guard_moved'] = 0
     if with_guard and not bool(li['ok'].all()):
         # duration guard only where the layer failed (S empty / no interior): pull delta toward the uniform grid
@@ -71,6 +72,19 @@ def plan(net, sc, x0, layer, elastic=True, with_guard=True):
         if 't' in li:
             li['t'] = li['t'].index_put((bad,), li_b['t'])
         info['guard_moved'] = int((lam < 1).sum())
+        sd = SliceData(sc, delta.detach(), x0)
+    with torch.no_grad():
+        # residuals of the constraint rows for the returned plan (reused by the closed-loop acceptance check,
+        # so the rows are not recomputed): worst row/box violation, terminal function q, end state
+        w = u.detach()
+        viol = (torch.einsum('brj,bj->br', sd.G.detach(), w) - sd.r.detach()).amax(1)
+        if sd.r_const.shape[1]:
+            viol = torch.maximum(viol, (-sd.r_const.detach()).amax(1))
+        viol = torch.maximum(viol, torch.maximum(w - sd.ub, sd.lb - w).amax(1))
+        info['row_viol'] = viol
+        if sd.alpha is not None:
+            info['xN'] = sd.off.detach() + torch.einsum('bij,bj->bi', sd.Q.detach(), w)
+            info['q'] = sd.q(w)
     if layer == 'projection':
         info['t'] = li['t']
     info['ok'] = li['ok']

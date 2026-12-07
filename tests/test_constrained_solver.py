@@ -52,3 +52,26 @@ def test_shifted_plan_stays_feasible(cs):
         x_next = cs.ocp.rollout(u, d, xt)[:, 1]
         u, d = shift_plan(p, cs.ocp, xt, u, d)
         xt = x_next
+
+
+def test_terminal_plan_valid_and_bounded_on_terminal_set():
+    """Report rule 4: from any x in X_f the terminal plan (u = K x held) on any admissible grid is valid for the
+    tightened rows and the terminal set, and J(z_f; x) <= 1/2 x'Ex (telescoped terminal condition)."""
+    import torch
+    from src.closed_loop import terminal_plan
+    prob = pannocchia_problem(40, delta_min=0.01, terminal='sampled', u_max=10, x2_limit=3.5)
+    cs = ConstrainedSolver(prob)
+    rng = np.random.default_rng(0)
+    L = np.linalg.cholesky(prob.E)
+    for k in range(20):
+        v = rng.normal(size=3)
+        x = np.linalg.solve(L.T, v / np.linalg.norm(v)) * np.sqrt(cs.sc.terminal_alpha) * rng.uniform(0.3, 1.0)
+        d = prob.delta_min + (prob.T - prob.N * prob.delta_min) * rng.dirichlet(np.ones(prob.N) * 0.5)
+        d = np.clip(d, prob.delta_min, prob.delta_max)
+        for _ in range(50):                                 # re-normalize to sum T within the bounds
+            d = np.clip(d + (prob.T - d.sum()) / prob.N, prob.delta_min, prob.delta_max)
+        assert abs(d.sum() - prob.T) < 1e-9
+        u, dd = terminal_plan(prob, cs.ocp, torch.tensor(x[None]), torch.tensor(d[None]))
+        assert cs.check_plan(u[0].numpy(), dd[0].numpy(), x, tol=1e-9)['ok'], k
+        J = float(cs.ocp.cost(u, dd, torch.tensor(x[None]))[0])
+        assert J <= 0.5 * x @ prob.E @ x + 1e-12, (k, J, 0.5 * x @ prob.E @ x)
