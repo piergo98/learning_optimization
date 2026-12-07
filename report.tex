@@ -21,6 +21,7 @@
 \newtheorem{theorem}{Theorem}
 \newtheorem{proposition}{Proposition}
 \newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
 \theoremstyle{definition}
 \newtheorem{assumption}{Assumption}
 \newtheorem{definition}{Definition}
@@ -351,13 +352,11 @@ $\Pi_\Delta$ is the capped-simplex projection of \Cref{sec:nn}. The duration gua
 
 \paragraph{What the layer does not take away.} Both projections in~\eqref{eq:chain} are the identity on their target sets, and the guard is inactive when $S\neq\emptyset$. Hence every valid plan $(u^\star,\delta^\star)$ is an output of the layer (raw output $a=u^\star$, $b=\delta^\star$). For fixed $\delta$, $\Pi_S$ is nonexpansive: $\|\Pi_S(a)-u^\star\|\le\|a-u^\star\|$ for every $u^\star\in S$.
 
-\begin{proposition}[Approximation of valid policies, argument]\label{prop:approx}
+\begin{proposition}[Approximation of valid policies]\label{prop:approx}
 Let $\pi^\star=(u^\star,\delta^\star)$ be a continuous policy on a compact set of starting states, valid for the tightened constraints, and assume $S(x_0,\delta^\star(x_0))$ has an interior point for every $x_0$ (Slater). Then for every $\varepsilon>0$ there is a network whose layered output~\eqref{eq:chain} is valid at every $x_0$ and within $\varepsilon$ of $\pi^\star$ uniformly.
 \end{proposition}
-\begin{proof}[Sketch]
-Approximate $\pi^\star$ with the raw output (universal approximation). $\Pi_\Delta$ is nonexpansive and the identity at $\delta^\star$. Under Slater, $\delta\mapsto S(x_0,\delta)$ is continuous (in the Hausdorff sense) near $\delta^\star$, so $S(x_0,\delta)\neq\emptyset$ for small duration errors and $\Pi_{S(x_0,\delta)}(a)$ is close to $\Pi_{S(x_0,\delta^\star)}(u^\star)=u^\star$; compactness makes the bounds uniform.
-\end{proof}
-Limits of this statement: (i) the optimal policy can jump between local minima in $\delta$, and then no continuous map approximates it uniformly, with or without the layer; (ii) where $S$ has no interior, small duration errors can trigger the guard; (iii) ``valid'' refers to the tightened constraints~\eqref{eq:margin}, slightly conservative with respect to the exact continuous-time limit, the gap shrinking with $n_c$; (iv) existence, not a training guarantee. The proposition is an argument written for this note; a full proof is still to be written.
+Full proof, with the precise hypotheses and an explicit error bound, in \Cref{sec:approxproof}; there \Cref{cor:uniform} also shows that the network with the layer can come uniformly close to the optimal inputs on the uniform grid (or on any continuous duration rule).
+Limits of this statement: (i) the optimal policy can jump between local minima in $\delta$, and then no continuous map approximates it uniformly, with or without the layer; (ii) where $S$ has no interior, small duration errors can trigger the guard; (iii) ``valid'' refers to the tightened constraints~\eqref{eq:margin}, slightly conservative with respect to the exact continuous-time limit, the gap shrinking with $n_c$; (iv) existence, not a training guarantee.
 
 \paragraph{Alternative tested: gauge map.} The gauge map sends $z=\mathrm{clip}(a/\bar u,-1,1)$ to $u=c+\frac{\|z\|_\infty}{\gamma(z)}z$, where $c$ is the analytic centre of $S$ and $\gamma(z)$ the gauge of $S-c$ along $z$. It is also valid by construction and differentiable, but it always moves the output (it is not the identity on $S$), it needs an interior point of $S$, and the optimum, which lies on the limits, is reached only for raw outputs on the edge of the cube.
 
@@ -485,6 +484,67 @@ Let \Cref{ass:standing} and \Cref{ass:termcert} hold, and let $\rho(\mathcal K)\
 \end{remark}
 
 %=====================================================================
+\section{Approximation by the network with the projection layer: full proof}\label{sec:approxproof}
+%=====================================================================
+This section proves \Cref{prop:approx} and a corollary: the network with the layer can come arbitrarily close, uniformly, to the inputs that are optimal for any continuous rule that fixes the durations, in particular the uniform grid. Lemmas are checked numerically in \texttt{tests/test\_approximation.py}; the numbers below come from \texttt{benchmarks/step5\_approx.py}.
+
+\paragraph{Setting.} $\mathcal X\subset\R^n$ is a compact set of starting states, $\cU=[-\bar u,\bar u]^{Nm}$ with diameter $D_u=2\bar u\sqrt{Nm}$. The valid input set is $S(x,\delta)=\{u:\ g_i(u;x,\delta)\le0,\ i\in\mathcal I\}$ with finitely many \emph{normalized} constraint functions: rows $(G_iu-r_i)/\bar x$ (the $x_0$ rows do not depend on $u$), input box $(|u_j|-\bar u)/\bar u$, terminal set $(q(u)-\alpha)/\alpha$ with $q(u)=y^\top Ey$, $y=\mathrm{off}+Qu$. Each $g_i$ is convex in $u$ and jointly continuous on $\cU\times\mathcal X\times\Delta$ (matrix exponentials and margins that are polynomial in $\delta$). The slack of $u$ is $\sigma(u;x,\delta)=-\max_ig_i(u;x,\delta)$; $S$ has an interior point iff $\max_u\sigma>0$. The modulus of continuity in the durations is
+\[
+\omega(t)=\sup\big\{|g_i(u;x,\delta)-g_i(u;x,\delta')|:\ i\in\mathcal I,\ u\in\cU,\ x\in\mathcal X,\ \delta,\delta'\in\Delta,\ \|\delta-\delta'\|\le t\big\},
+\]
+finite and $\omega(t)\to0$ as $t\to0$ (uniform continuity on a compact set). The network outputs raw values $(a,b)=f_\theta(x)$ with $a(x)=\hat a(x)-\hat a(0)$ (zero input at the origin), and the layer~\eqref{eq:chain} returns $\delta=\Pi_\Delta(b)$, the guard if $S(x,\delta)=\emptyset$, and $u=\Pi_{S(x,\delta)}(a)$.
+
+\begin{lemma}[Uniform interior point]\label{lem:unifslater}
+Let $\mathcal K\subset\mathcal X\times\Delta$ be compact and let $S(x,\delta)$ have an interior point for every $(x,\delta)\in\mathcal K$. Then there are $s>0$ and, for every $(x,\delta)\in\mathcal K$, a point $u^\circ\in\cU$ with $\sigma(u^\circ;x,\delta)\ge s$.
+\end{lemma}
+\begin{proof}
+For $k\in\mathcal K$ pick $u_k$ with $\sigma(u_k;k)=2s_k>0$. By continuity of $\sigma(u_k;\cdot)$ there is an open neighbourhood $N_k$ of $k$ on which $\sigma(u_k;\cdot)\ge s_k$. Finitely many $N_{k_1},\dots,N_{k_p}$ cover $\mathcal K$; take $s=\min_js_{k_j}$ and, for $(x,\delta)\in N_{k_j}$, $u^\circ=u_{k_j}$.
+\end{proof}
+
+\begin{lemma}[Perturbation of the valid set]\label{lem:perturb}
+Let $\sigma(u^\circ;x,\delta)\ge s>0$, $w\in S(x,\delta)$, and $\|\delta'-\delta\|\le t$ with $\omega(t)<s$. Then $v=(1-\lambda)w+\lambda u^\circ$ with $\lambda=\omega(t)/s$ belongs to $S(x,\delta')$, and $\|v-w\|\le D_u\,\omega(t)/s$. In particular $S(x,\delta')\neq\emptyset$ and $\sigma(u^\circ;x,\delta')\ge s-\omega(t)$. If moreover $\omega(t)<s/2$, the Hausdorff distance satisfies $d_H\big(S(x,\delta),S(x,\delta')\big)\le D_u\,\omega(t)/(s-\omega(t))$.
+\end{lemma}
+\begin{proof}
+$v\in\cU$ by convexity. For every $i$, $g_i(v;x,\delta')\le g_i(v;x,\delta)+\omega(t)\le(1-\lambda)g_i(w;x,\delta)+\lambda g_i(u^\circ;x,\delta)+\omega(t)\le0-\lambda s+\omega(t)=0$. The distance follows from $v-w=\lambda(u^\circ-w)$. The slack bound is the definition of $\omega$. Exchanging the roles of $\delta$ and $\delta'$, with $u^\circ$ of slack $s-\omega(t)>\omega(t)$ at $\delta'$, every point of $S(x,\delta')$ is within $D_u\omega(t)/(s-\omega(t))$ of $S(x,\delta)$; together with the first part this is the Hausdorff bound.
+\end{proof}
+
+\begin{lemma}[Projection near a valid point]\label{lem:projnear}
+For a closed convex $C$, any $v\in C$ and any $a,w$: $\|\Pi_C(a)-w\|\le\|a-w\|+2\|v-w\|$.
+\end{lemma}
+\begin{proof}
+$\|\Pi_C(a)-w\|\le\|\Pi_C(a)-\Pi_C(v)\|+\|v-w\|\le\|a-v\|+\|v-w\|\le\|a-w\|+2\|v-w\|$, using $\Pi_C(v)=v$ and non-expansiveness.
+\end{proof}
+
+\begin{lemma}[Projection onto moving sets]\label{lem:moving}
+For closed convex nonempty $C,D$ with $d_H(C,D)\le h$ and any $a$: $\|\Pi_C(a)-\Pi_D(a)\|^2\le h\,\big(d(a,C)+d(a,D)\big)$.
+\end{lemma}
+\begin{proof}
+Let $p=\Pi_C(a)$, $q=\Pi_D(a)$, and pick $q'\in C$, $p'\in D$ with $\|q'-q\|,\|p'-p\|\le h$. The projection inequalities give $(a-p)^\top(q'-p)\le0$ and $(a-q)^\top(p'-q)\le0$. Adding them and writing $q'=q+e_1$, $p'=p+e_2$: $\|p-q\|^2\le-(a-p)^\top e_1-(a-q)^\top e_2\le h(\|a-p\|+\|a-q\|)$.
+\end{proof}
+
+\begin{proof}[Proof of \Cref{prop:approx}]
+Hypotheses: $\pi^\star=(u^\star,\delta^\star):\mathcal X\to\cU\times\Delta$ continuous, $u^\star(x)\in S(x,\delta^\star(x))$, and $S(x,\delta^\star(x))$ has an interior point for every $x\in\mathcal X$; if $0\in\mathcal X$, $u^\star(0)=0$ (otherwise extend $\pi^\star$ continuously to $\mathcal X\cup\{0\}$ with $u^\star(0)=0$, Tietze, and approximate on the union). Apply \Cref{lem:unifslater} to the compact graph $\{(x,\delta^\star(x))\}$: slack $s>0$. Given $\varepsilon>0$ choose $\eta>0$ with $\omega(\eta)<s$ and $2\eta+2D_u\omega(\eta)/s\le\varepsilon$. By universal approximation (continuous non-polynomial activation such as $\tanh$~\cite{leshno1993}) there is an MLP with $\|\hat a-u^\star\|\le\eta/2$ and $\|b-\delta^\star\|\le\eta$ uniformly; then $\|a-u^\star\|\le\eta/2+\|\hat a(0)-u^\star(0)\|\le\eta$. For each $x$: $\delta=\Pi_\Delta(b)$ satisfies $\|\delta-\delta^\star(x)\|\le\eta$ ($\Pi_\Delta$ is non-expansive and $\delta^\star(x)\in\Delta$). \Cref{lem:perturb} with $w=u^\star(x)$ gives $v\in S(x,\delta)$ with $\|v-u^\star(x)\|\le D_u\omega(\eta)/s$; so $S(x,\delta)\neq\emptyset$ and the guard is not triggered. \Cref{lem:projnear} gives $\|u-u^\star(x)\|\le\eta+2D_u\omega(\eta)/s$. Hence $\|u-u^\star(x)\|+\|\delta-\delta^\star(x)\|\le\varepsilon$, and $(u,\delta)$ is valid by construction of the layer.
+\end{proof}
+
+\begin{corollary}[Never worse than optimal inputs on a continuous duration rule]\label{cor:uniform}
+Let $\bar\delta:\mathcal X\to\Delta$ be continuous (for example the constant uniform grid) with $S(x,\bar\delta(x))$ having an interior point for every $x\in\mathcal X$, and let $u^{\rm opt}(x)=\arg\min_{u\in S(x,\bar\delta(x))}J(u,\bar\delta(x);x)$. Then $u^{\rm opt}$ is continuous, and for every $\varepsilon>0$ there is a network whose layered output is valid and satisfies $J\big(u_\theta(x),\delta_\theta(x);x\big)\le J\big(u^{\rm opt}(x),\bar\delta(x);x\big)+\varepsilon$ for all $x\in\mathcal X$.
+\end{corollary}
+\begin{proof}
+For fixed durations $J$ is a quadratic in $u$ with Hessian $\succeq\mathrm{blkdiag}(\delta_iR)\succ0$, so the minimizer is unique. By \Cref{lem:unifslater} on the graph of $\bar\delta$ and \Cref{lem:perturb} (applied with perturbations of $x$ as well, the modulus taken jointly in $(x,\delta)$), $x\mapsto S(x,\bar\delta(x))$ has nonempty compact values and is continuous in the Hausdorff distance (for $x'$ close enough to $x$ that the joint modulus is below $s/2$). Berge's maximum theorem then makes the set of minimizers upper semicontinuous; being single-valued, $u^{\rm opt}$ is continuous. $u^{\rm opt}(0)=0$, since $0$ is valid at the origin and $J\ge0=J(0,\bar\delta;0)$. Apply \Cref{prop:approx} to $(u^{\rm opt},\bar\delta)$ and use the uniform continuity of $J$ on $\cU\times\Delta\times\mathcal X$.
+\end{proof}
+
+\begin{remark}[Numbers, and what the results do not say]\label{rem:approx}
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Interior slack} (normalized, $\bar W=25$ rows). Uniform grid on 500 test states: minimum $0.0017$, median $0.29$, positive on all; on the 78 border states $0.0011$--$0.0019$ (positive, small by construction). With the network's own durations: minimum $0.0067$, median $0.31$ (test), $0.0037$--$0.054$ (border). So the interior-point hypotheses hold at every sampled state (sampled, not certified over $\mathcal X$).
+\item \textbf{Corollary in practice.} The trained network (not the one whose existence is proved) is never worse than the exact uniform-grid optimum on all $578$ states: median $-4.8\,\%$ on the test states, $-6.4\,\%$ on the border states, and at least $0.09\,\%$ better on every state. The terminal box used to solve the uniform-grid program was never active, so that optimum is exact.
+\item \textbf{The constants are very conservative.} $\omega$ is a supremum over the whole input box; e.g.\ for a change of the durations of norm $5\cdot10^{-3}$ the terminal term alone gives $\omega\approx6.8$, against slacks of order $0.3$. The proof is an existence result; its only practical message is the factor $1/s$: thin valid sets need more accurate durations.
+\item \textbf{Open:} whether a continuous valid policy exists whose cost is within $\varepsilon$ of the joint optimum over $(u,\delta)$ everywhere. The optimal law can jump between local minima in $\delta$, and the set of $\varepsilon$-optimal plans is not convex, so selection theorems for convex-valued maps do not apply. The corollary gives the provable baseline instead.
+\item \textbf{Continuity of the layer in the durations.} \Cref{lem:perturb,lem:moving} give $\|\Pi_{S(x,\delta)}(a)-\Pi_{S(x,\delta')}(a)\|\le\big(D_u\omega(t)\,(d(a,S)+d(a,S'))/(s-\omega(t))\big)^{1/2}$: an upper bound of square-root type. With this argument, a Lipschitz bound on the raw output gives only a square-root (H\"older) bound on the plan; whether a Lipschitz bound holds (locally, e.g.\ where the active set does not change, the projection is affine in the data) is a question for the Lipschitz-bounded networks.
+\item Existence only (training may not find the network); valid means valid for the tightened constraints; nominal model.
+\end{itemize}
+\end{remark}
+
+%=====================================================================
 \section{Positioning with respect to the literature}\label{sec:review}
 %=====================================================================
 \begin{itemize}[itemsep=2pt]
@@ -526,7 +586,7 @@ Safety-filter fallback & Guarantee regardless of training quality & Online cost 
 \item \textbf{Size of the constants.} For unstable $A$, $\|e^{At}\|$ makes $L_{J,x}$ very large (about $e^{23}$ for the cart--pole with $T=5$). Use weighted norms, local per-cell constants, and possibly a shorter $T$ with a stronger terminal cost.
 \item \textbf{Implementation.} Write the cost block as a custom VJP with~\eqref{eq:gdelta}--\eqref{eq:xsens} (with the correction of \Cref{rem:Rkk}) inside a JAX/PyTorch sandwich MLP; then run \Cref{alg:tvr} with a sweep over $\rho$.
 \item \textbf{Baselines.} Online MPC (\Cref{sec:mpc}); uniform grid; imitation-trained Lipschitz network; unconstrained MLP. Metrics: cost gap, certified region $\Omega_\beta$, verification time, online time.
-\item \textbf{State constraints (\Cref{sec:state,sec:proof}).} Full proof of \Cref{prop:approx}; certify $\tilde c$ for a decay rate per unit time; statistical validation of the network without the acceptance rule; an unstable benchmark (the cart--pole linearized at the upright position) to show that nothing relies on stability.
+\item \textbf{State constraints (\Cref{sec:state,sec:proof}).} Certify $\tilde c$ for a decay rate per unit time; statistical validation of the network without the acceptance rule; an unstable benchmark (the cart--pole linearized at the upright position) to show that nothing relies on stability.
 \item \textbf{Extensions (beyond this note).} Robustness to model mismatch; Youla-type architectures that are stable by construction; continuous-time path constraints without tightening.
 \end{enumerate}
 
@@ -534,6 +594,7 @@ Safety-filter fallback & Guarantee regardless of training quality & Online cost 
 \bibitem{gori2026} P.~Gori, D.~De Benedittis, M.~Pierallini, F.~Angelini, G.~Pannocchia, M.~Garabini, ``Optimal non-uniform time sampling in continuous-time constrained LQR,'' manuscript (code: \url{https://github.com/piergo98/OCSLC}).
 \bibitem{pannocchia2010} G.~Pannocchia, J.~B.~Rawlings, D.~Q.~Mayne, W.~Marquardt, ``On computing solutions to the continuous time constrained linear quadratic regulator,'' \emph{IEEE Trans.\ Autom.\ Control}, 55(9):2192--2198, 2010.
 \bibitem{vanloan1978} C.~Van Loan, ``Computing integrals involving the matrix exponential,'' \emph{IEEE Trans.\ Autom.\ Control}, 23(3):395--404, 1978.
+\bibitem{leshno1993} M.~Leshno, V.~Y.~Lin, A.~Pinkus, S.~Schocken, ``Multilayer feedforward networks with a nonpolynomial activation function can approximate any function,'' \emph{Neural Networks}, 6(6):861--867, 1993.
 \bibitem{scokaert1999} P.~O.~M.~Scokaert, D.~Q.~Mayne, J.~B.~Rawlings, ``Suboptimal model predictive control (feasibility implies stability),'' \emph{IEEE Trans.\ Autom.\ Control}, 44(3):648--654, 1999.
 \bibitem{allan2017} D.~A.~Allan, C.~N.~Bates, M.~J.~Risbeck, J.~B.~Rawlings, ``On the inherent robustness of optimal and suboptimal nonlinear MPC,'' \emph{Systems \& Control Letters}, 106:68--78, 2017.
 \bibitem{pauli2026lipkernel} P.~Pauli, R.~Wang, I.~R.~Manchester, F.~Allg\"ower, ``LipKernel: Lipschitz-bounded convolutional neural networks via dissipative layers,'' \emph{Automatica}, 188:112959, 2026.

@@ -1122,3 +1122,26 @@ Line-by-line re-read of the proof against the code, plus independent adversarial
   exactly" -> decided per state by solving the convex uniform-grid program (not sampling); (4) the code's
   tolerances (rows 1e-8, terminal alpha(1+1e-8)) are stated: limit holds up to 1e-8, terminal level still below
   the certified one. Tests added: terminal set in continuous time, shifted plans with the rigorous rows.
+
+## 2026-12-08 — Point A: full proof of the approximation proposition (report.tex, new section)
+
+- **Proof** (normalized convex constraints g_i(u; x, delta), jointly continuous; slack s; modulus omega in delta):
+  uniform interior point on compact sets (finite subcover); perturbation lemma: v = (1 - lam) u* + lam u_slater with
+  lam = omega/s is valid for the perturbed durations, so dist <= D_u omega / s and the guard is never triggered;
+  projection near a valid point (||P(a) - u*|| <= ||a - u*|| + 2 ||v - u*||); universal approximation (Leshno et al.
+  1993) with the zero-input-at-origin structure. Error bound 2 eta + 2 D_u omega(eta) / s.
+- **Corollary (new):** for any continuous duration rule (e.g. the uniform grid) with interior points, the optimal
+  inputs are unique and continuous (strictly convex cost, Hausdorff-continuous valid set, Berge), so the network with
+  the layer can be uniformly within epsilon of that cost: provably never worse than the uniform-grid optimum.
+- **Moving-set lemma:** ||P_C(a) - P_D(a)||^2 <= h (d(a,C) + d(a,D)) for Hausdorff distance h: with this argument
+  the layer is only square-root (Hölder) continuous in the durations -> a Lipschitz raw output does not give a
+  Lipschitz plan by itself (input for the Lipschitz-network study).
+- **Numbers** (`benchmarks/step5_approx.py`, results/step5_approx, rows with cost level 25): interior slack positive
+  on all 578 sampled states; uniform grid min 0.0017 / median 0.29 (500 test), 0.0011–0.0019 (78 border); network
+  durations min 0.0067 / median 0.31 (test), 0.0037–0.054 (border). Trained network vs exact uniform-grid optimum
+  (terminal box never active, so exact): better on all 578 states, median -4.8 % (test), -6.4 % (border), at least
+  0.09 % better on every state.
+- **Stated limits:** constants very conservative (omega is a sup over the input box: ~6.8 for a duration change of
+  norm 5e-3, slacks ~0.3), existence only; open whether an epsilon-optimal continuous policy exists for the joint
+  (u, delta) problem (epsilon-optimal set not convex, selection theorems do not apply); slacks sampled, not
+  certified over the region. Tests: `tests/test_approximation.py` (5); full suite 88 passed.
