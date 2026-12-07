@@ -417,6 +417,21 @@ class _CappedSimplexProjection(torch.autograd.Function):
         return gb.to(ctx.b_dtype), None, None, None, None
 
 
+def capped_simplex_raw(b: torch.Tensor, prob: CLQRProblem, iters: int = 100) -> torch.Tensor:
+    """Raw values y = b - nu before clipping in the capped-simplex projection (nu detached), so that
+    delta = clip(y, delta_min, delta_max). Used for the training term that revives clipped durations
+    (relu(delta_min - y)): the projection's own gradient is zero for clipped components."""
+    b64 = b.to(torch.float64)
+    with torch.no_grad():
+        delta = _CappedSimplexProjection.apply(b64, prob.delta_min, prob.delta_max, prob.T, iters)
+        free = (delta > prob.delta_min) & (delta < prob.delta_max)
+        # nu from any free component (delta_i = b_i - nu there); if none, from the bisection bracket midpoint
+        nu = torch.where(free.any(-1, keepdim=True),
+                         ((b64 - delta) * free).sum(-1, keepdim=True) / free.sum(-1, keepdim=True).clamp_min(1),
+                         (b64 - delta).mean(-1, keepdim=True))
+    return b64 - nu
+
+
 DECODERS = ('tanh', 'clip')
 
 

@@ -25,7 +25,7 @@ import numpy as np
 import torch
 
 from src.constraints import StateConstraints
-from src.optimal_control import clqr_cost, decode_schedule, pannocchia_problem
+from src.optimal_control import capped_simplex_raw, clqr_cost, decode_schedule, pannocchia_problem
 from src.step5_layers import SliceData, gauge, guard, project
 from src.training import SwiLinNN
 
@@ -111,7 +111,7 @@ def net_rollout_end(sc, u, delta, x0):
 
 def evaluate(net, sc, X, layer, chunk=500):
     """Relative and absolute cost, validity (rows, terminal) on states X (no grad)."""
-    rel, J_all, vmax, qmax, ok_all = [], [], [], [], []
+    rel, J_all, vmax, qmax, ok_all, dead = [], [], [], [], [], []
     E = torch.as_tensor(net.problem.E, dtype=torch.float64)
     with torch.no_grad():
         for s in range(0, len(X), chunk):
@@ -121,10 +121,12 @@ def evaluate(net, sc, X, layer, chunk=500):
             ref = 0.5 * torch.einsum('bi,ij,bj->b', x0, E, x0).clamp_min(1e-12)
             _, v, q = penalties(sc, u, d, x0)
             rel.append(J / ref); J_all.append(J); vmax.append(v); qmax.append(q)
+            dead.append((d <= net.problem.delta_min * (1 + 1e-9)).double().sum(1))
     rel, J_all, vmax, qmax = map(torch.cat, (rel, J_all, vmax, qmax))
     valid = (vmax <= 1e-8) & (qmax <= sc.terminal_alpha * (1 + 1e-8))
     return dict(rel=float(rel[torch.isfinite(rel)].mean()), J=J_all.numpy(), valid_share=float(valid.double().mean()),
-                max_row=float(vmax.max()), nan=int((~torch.isfinite(J_all)).sum()))
+                max_row=float(vmax.max()), nan=int((~torch.isfinite(J_all)).sum()),
+                dead=float(torch.cat(dead).mean()))
 
 
 def main(argv=None):
@@ -137,6 +139,9 @@ def main(argv=None):
     ap.add_argument('--lr', type=float, default=1e-3)
     ap.add_argument('--pen-weight', type=float, default=10.0, help='penalty baseline: weight of the violation term')
     ap.add_argument('--slack-weight', type=float, default=10.0, help='projection: weight of the elastic slack')
+    ap.add_argument('--revive-weight', type=float, default=0.0,
+                    help='weight of mean sum relu(delta_min - y) (y = raw duration before clipping): revives '
+                         'durations stuck at delta_min (zero gradient through the clip)')
     ap.add_argument('--init-from', default=None)
     ap.add_argument('--n-val', type=int, default=500)
     ap.add_argument('--val-every', type=int, default=10)
@@ -168,10 +173,15 @@ def main(argv=None):
     for ep in range(args.epochs):
         net.train()
         idx = rng.permutation(len(Xtr))[:args.per_epoch]
-        stats = dict(loss=0.0, rel=0.0, pen=0.0, t=0.0, guard=0, n=0)
+        stats = dict(loss=0.0, rel=0.0, pen=0.0, t=0.0, rev=0.0, guard=0, n=0)
         for s in range(0, len(idx), args.batch):
             x0 = torch.as_tensor(Xtr[idx[s:s + args.batch]], dtype=torch.float64)
             u, d, info = plan(net, sc, x0, args.layer, with_guard=args.layer == 'gauge')
+            rev = None
+            if args.revive_weight > 0:
+                out_raw, _ = net(x0.float())
+                y = capped_simplex_raw(out_raw[:, net.problem.N * net.problem.m:], net.problem)
+                rev = torch.relu(net.problem.delta_min - y).sum(1).mean()
             okm = info['ok'] if 'ok' in info else torch.ones(len(x0), dtype=torch.bool)
             J = clqr_cost(net.ocp, u[okm], d[okm], x0[okm], gradient='analytic')
             ref = 0.5 * torch.einsum('bi,ij,bj->b', x0[okm], E, x0[okm]).clamp_min(1e-12)
@@ -185,6 +195,9 @@ def main(argv=None):
                 tt = info['t'][okm]                 # elastic slack, differentiable (implicit step)
                 loss = loss + args.slack_weight * tt.mean()
                 stats['t'] += float(tt.detach().sum())
+            if rev is not None:
+                loss = loss + args.revive_weight * rev
+                stats['rev'] += float(rev) * len(x0)
             stats['guard'] += info.get('guard_moved', 0)
             opt.zero_grad()
             loss.backward()
@@ -195,12 +208,13 @@ def main(argv=None):
             stats['n'] += len(x0)
         sched.step()
         row = dict(epoch=ep, loss=stats['loss'] / stats['n'], rel=stats['rel'] / stats['n'],
-                   pen=stats['pen'] / stats['n'], slack_sum=stats['t'], guard=stats['guard'],
+                   pen=stats['pen'] / stats['n'], rev=stats['rev'] / stats['n'], slack_sum=stats['t'], guard=stats['guard'],
                    time=time.perf_counter() - t_start)
         if ep % args.val_every == 0 or ep == args.epochs - 1:
             net.eval()
             ev = evaluate(net, sc, Xval, args.layer)
-            row.update(val_rel=ev['rel'], val_valid=ev['valid_share'], val_max_row=ev['max_row'], val_nan=ev['nan'])
+            row.update(val_rel=ev['rel'], val_valid=ev['valid_share'], val_max_row=ev['max_row'], val_nan=ev['nan'],
+                       val_dead=ev['dead'])
             # selection: lowest validation cost among checkpoints with every validation plan valid (for the
             # penalty baseline: lowest cost + 100 * invalid share)
             score = ev['rel'] + (0.0 if args.layer != 'penalty' else 100.0 * (1 - ev['valid_share']))

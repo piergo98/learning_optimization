@@ -986,3 +986,42 @@ conservative w.r.t. the exact continuous-time limit; (iv) existence, not a train
   - The remaining projection steps over 10 ms (0.44 %) are Python overhead; a compiled implementation is
     expected to remove them, but this has not been measured.
   - The gauge stays over budget.
+
+## 2026-12-07 — Step 5, point 2: short first phases, dead phases, border states, timing, 10 vs 20 check points
+
+- **Short first phases are optimal, not a bug.** Best known optimum (3 states): first phases 0.017–0.047 s, many
+  short phases early (fast transient: input saturating, x2 riding the limit). The solver from the uniform grid keeps
+  0.08–0.25 s (local minimum). Projection network: d0 ≈ 0.035–0.06 s (median 0.038 on 100 test states).
+- **Defect found: dead phases.** Durations stuck exactly at δ_min = 0.01: projection network 6–8 of 40 per plan,
+  penalty 21–23 (including the first two, hence its replanning every 10 ms), best known optimum 0–1. Cause: the
+  capped-simplex decoder gives zero gradient to clipped components, so a phase pushed to the bound can never return.
+- **Fix: revival term** `--revive-weight w`: loss + w · mean Σ relu(δ_min − y_i), with y = b − ν the raw duration
+  before clipping (`optimal_control.capped_simplex_raw`, exact: clip(y) = δ to 1e-16). The forward plan is
+  unchanged, and the term is zero whenever no raw value lies past its bound, so no plan is excluded.
+  - Fine-tuned from s5_proj, 150 × 4000, lr 3e-4: w = 1 (`s5_proj_rev1`) and w = 0.1 (`s5_proj_rev01`).
+    Dead phases per validation plan 7 → 0.0 (both), validation relative cost 0.6433 → 0.6426 / 0.6425.
+  - Penalty network with w = 1 (`s5_pen_rev1`): worse (validity 99.6 %, cost 0.691); not pursued.
+- **s5_proj_rev01 vs s5_proj** (`benchmarks/results/step5_eval_rev/`):
+  - open-loop gap to the solver mean −1.41 % vs −1.27 % (max +0.11 % vs +0.20 %), 500/500 valid;
+  - closed loop (30 runs): realized cost −0.07 % on average (worst +0.002 %), acceptance 92 % vs 96 %, max |x2|
+    3.4997, decrease holds, 0 verification failures.
+  - **Conclusion:** dead phases were not the cause of the ~0.8 % gap to the best known optimum. Kept
+    s5_proj_rev01 as the main model (no wasted phases), but the gain is small.
+- **Border states** (`benchmarks/step5_border.py`, results/step5_border): 78 states within 1e-4 (along rays from
+  200 test states) of the edge of the uniform-grid membership region.
+  - Projection (both networks): 100 % valid, median 1.1–1.2 % cheaper than the solver (20 states).
+  - Gauge: valid, median +3.9 %, max +48 %. Penalty: **83 % valid**.
+  - **The duration guard never triggered.** Caveat: the edge is that of the uniform-grid region (a sufficient
+    condition), smaller than the true region, so the guard is still exercised only by its unit test.
+- **Clean timing** (one job at a time, one thread, 500 test states, network + layer):
+  - both projection networks average 5.1 ms, p99 7.8 ms, max ≤ 9.9 ms after warm-up;
+  - the quadratic program is solved on 31–32 % of states (the rest take the exact interior shortcut);
+  - an 84 ms call occurs only on the first quadratic program of a fresh process (solver-instance creation; warm
+    it up at start-up);
+  - the "5.4 % over budget" of the first s5_proj_rev01 evaluation came from running beside the border job.
+    Lesson: time only with nothing else running.
+- **n_check 10 vs 20: keep 10.**
+  - 15 solver plans with the limit active, re-solved with 20 points warm-started from the 10-point solution:
+    cost −0.08 % median (at most −0.19 %).
+  - Projection with 20-point rows: mean 6.7–6.8 ms, p99 13.2–13.4 ms, 17–19 % of plans over 10 ms (1602 rows
+    instead of 802).

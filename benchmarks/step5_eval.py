@@ -63,7 +63,8 @@ def open_loop(net, layer, cs, X, solver=None):
     ok = np.array([r[0] for r in rows])
     J = np.array([r[1] for r in rows])
     out = dict(valid_share=float(ok.mean()), J_mean=float(np.nanmean(J)), guard_moved=int(sum(r[2] for r in rows)),
-               time_mean=float(np.mean(t_all)), time_p99=float(np.quantile(t_all, 0.99)))
+               time_mean=float(np.mean(t_all)), time_p99=float(np.quantile(t_all, 0.99)),
+               time_max_after_first=float(np.max(t_all[1:])), over_budget=float(np.mean(np.array(t_all) > 0.01)))
     if solver is not None:
         n = len(solver['J'])
         Js, okS = solver['J'], solver['ok'].astype(bool)
