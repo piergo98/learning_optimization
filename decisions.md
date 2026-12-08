@@ -1192,6 +1192,6 @@ Line-by-line re-read of the proof against the code, plus independent adversarial
   largest excess, network alone: noise 1 %: control 5 / 0.12, bounded 7-9 / 0.13-0.16; noise 3 %: control 7 / 0.36,
   bounded 7-10 / 0.43-0.47; gain -10 %: 8 / 0.20 vs 8-10 / 0.18-0.22; plant 5 % faster: 8 / 0.09 vs 8-10 /
   0.08-0.09. The acceptance rule changes counts by at most one run. Nominal: no violation anywhere.
-- **Proposed decision (to confirm with the user):** keep the unbounded network as the main one; the bound gives no
-  guarantee and no robustness; gamma = 20 is a possible alternative (higher acceptance for ~0.3 % cost); drop
-  gamma = 10. Robustness to noise would need tightened constraints in the plan, not a smoother policy.
+- **Decided with the user (2026-12-08): Lipschitz bounds dropped.** Keep the unbounded network as the main one; the bound gives no
+  guarantee and no robustness (gamma = 20 had higher acceptance for ~0.3 % cost, not pursued). The sandwich code
+  stays in src/lipschitz.py as an option. Robustness to noise would need tightened constraints in the plan, not a smoother policy.
