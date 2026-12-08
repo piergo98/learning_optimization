@@ -104,3 +104,41 @@ def test_guard_restores_feasibility(cs):
     dg, lam = guard(cs.sc, d, x0, need_interior=False)
     assert 0 <= float(lam[0]) < 1 and bool(feasible(cs.sc, dg, x0, need_interior=False)[0])
     assert abs(float(dg.sum()) - 10) < 1e-9
+
+
+# A state reached in closed loop (border state 16 of benchmarks/results/step5_border, one step of the solver's
+# plan) where the uniform grid admits NO valid input (x2 = 3.49 next to the limit), but the shifted durations of
+# that plan do (shift invariance of the rows). Found by search on 2026-12-08; values copied to full precision.
+_X1 = np.array([0.3677844331058112, 3.491898696822089, -3.147591061390304])
+_ANCHOR = np.array([
+    0.13674330586348915, 0.05801514245553272, 0.05252044746431865, 0.05232313868184292, 0.055195211475165824,
+    0.06146544776609858, 0.0735404321458625, 0.10066952044767441, 0.3420661975928418, 0.052257059130335085,
+    0.05525823523542988, 0.05998925644736548, 0.06735458697779638, 0.0855324253514082, 0.11894285997980834,
+    0.3843118585914802, 0.2934444480234191, 0.36171333413031986, 0.33451725551359185, 0.3135387719162102,
+    0.35319805165194124, 0.3799363516961028, 0.35439844506269774, 0.3476043248768741, 0.34224087346714105,
+    0.3432268562970505, 0.35007322019439546, 0.36910416380073785, 0.34254731143588607, 0.35807650704632593,
+    0.3506512251167541, 0.3817195284804049, 0.38027554056243845, 0.3765797925979896, 0.3875708378186749,
+    0.34638006596880966, 0.36938599737853617, 0.3763981112527432, 0.3934469458052986, 0.03778691429920563])
+
+
+def test_guard_anchored_at_shifted_durations(cs):
+    """Closed-loop path of the guard (lemma on the network alone): where the uniform grid fails, the guard
+    without an anchor must refuse, and the guard anchored at the shifted durations must return durations that
+    sum to T and admit a valid input; the projection on them gives a plan that passes the independent check."""
+    from src.constraints import uniform_grid
+    x = torch.tensor(_X1[None])
+    uni = torch.tensor(uniform_grid(cs.prob)[None])
+    anchor = torch.tensor(_ANCHOR[None])
+    assert abs(float(anchor.sum()) - cs.prob.T) < 1e-9
+    assert not bool(feasible(cs.sc, uni, x, need_interior=False)[0])          # uniform grid fails here
+    assert bool(feasible(cs.sc, anchor, x, need_interior=False)[0])           # shifted durations do not
+    with pytest.raises(RuntimeError):
+        guard(cs.sc, uni, x, need_interior=False)                             # default anchor = uniform grid
+    for d in (uni, _delta(1, seed=3)):                                       # network-like durations
+        dg, lam = guard(cs.sc, d, x, need_interior=False, anchor=anchor)
+        assert 0 <= float(lam[0]) <= 1 and abs(float(dg.sum()) - cs.prob.T) < 1e-9
+        assert bool(feasible(cs.sc, dg, x, need_interior=False)[0])
+        a = torch.tensor(np.random.default_rng(0).uniform(-12, 12, (1, 40)))
+        u, info = project(a, SliceData(cs.sc, dg, x))
+        assert bool(info['ok'].all())
+        assert cs.check_plan(u[0].detach().numpy(), dg[0].numpy(), _X1, tol=1e-8)['ok']
