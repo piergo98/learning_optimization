@@ -1,21 +1,23 @@
 """Point 4b: statistical validation of the step-5 network used ALONE (no acceptance rule), with state limits.
 
-Scheme ("network alone, dual mode"): outside the terminal set X_f = {x'Ex <= alpha} the applied plan is the
-network plan after the projection layer, with the duration guard anchored at the shifted previous durations
-(uniform grid at k = 0); no cost comparison, no fallback. At the first sampling instant with x in X_f the
-controller switches to the terminal law u = K x (certified for every holding time, point 4a): from there on,
-limits, invariance and exponential decay are deterministic (Theorem 1's terminal ingredients), so the
-simulation stops.
+Scheme ("network alone, dual mode"): outside the switch set X_s = {x'Ex <= switch_level} (default 1e-4, X_s inside
+the terminal set X_f = {x'Ex <= alpha}) the applied plan is the network plan after the projection layer, with the
+duration guard anchored at the shifted previous durations (uniform grid at k = 0); no cost comparison, no fallback.
+At the first sampling instant with x in X_s the controller switches to the terminal law u = K x (certified for every
+holding time, point 4a): from there on, limits, invariance and exponential decay are deterministic, so the simulation
+stops.
 
 Deterministic part (report, lemma on the network alone): every plan is valid whatever the weights (projection +
 anchored guard). It is still checked here, independently. Random part: per trajectory from x0,
-    valid  : every applied plan passes the independent check (rows, box, terminal), and the dense simulation
-             (`dense` points per phase) keeps |x2| <= limit + 1e-7;
+    valid  : every applied plan passes the independent check (rows, box, terminal; tolerance 1e-7), and the dense
+             simulation (`dense` points per phase) keeps |x2| <= limit + 1e-7;
     level  : W_0 <= W_bar (cost level of the rigorous rows; with the decrease it gives W_k <= W_bar, which the
              continuous-time margin needs);
-    decr   : W_{k+1} <= W_k - a l_k at every step before X_f is reached (a = 1: "strong"; relaxed a reported);
-    reach  : X_f reached before t_final.
-Success = all four. With k failures out of K i.i.d. starting states, the failure probability under the sampling
+    cap    : W_k <= 1/2 x'Ex at every step with x in X_f (before the switch);
+    decr   : W_{k+1} <= W_k - a l_k at every step before X_s is reached (a = 1 "strong"; the relaxed factors
+             ALPHAS are fixed in advance, and eps_simultaneous uses beta / len(ALPHAS) so that a may be chosen later);
+    reach  : X_s reached before t_final.
+Success = all five. With f failures out of n i.i.d. starting states, the failure probability under the sampling
 distribution is <= eps (Clopper-Pearson) with confidence 1 - beta. Distribution: uniform on box cap X0(W_bar),
 X0(W_bar) = {uniform-grid convex program feasible with cost <= W_bar} (rejection sampling; rate reported).
 This is a statement about that distribution, not a certificate for every state.

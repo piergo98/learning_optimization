@@ -1246,3 +1246,44 @@ Numbers: `benchmarks/results/step5_stat/summary.json` (+ part*.npz, per-trajecto
   box updated. With this, items 1-4 of the checklist are closed: the goal (well-posed framework validated on
   Pannocchia's system) is reached, pending the user's review.
 
+
+## 2026-12-08 (evening) — Report made rigorous for the user's review; final validation in one configuration
+
+User (2026-12-08): accepted the a = 0.5 statement; asked to update the report rigorously, with simulations, before
+reading it tomorrow; cart-pole after that.
+
+**Independent review** (fresh agent, read-only, report.tex only). Found and fixed:
+- **Error:** "at least 99.9 % / at most 0.1 %" used the single-factor bound 0.092 %, but a = 0.5 was chosen after the
+  run: the valid figure is the simultaneous one, **0.104 % (at least 99.89 %)**. Fixed in summary and Sec. statval.
+- **Error:** the approximation proposition/corollary cannot hold on all of X0: at a boundary point of X0 inside the box
+  the valid set has no interior (otherwise nearby states would be in X0). Domain now stated: compact sets with
+  slack >= s0 > 0, exhausting the interior of X0. Summary item reworded. Validity is unaffected (lemma alonevalid).
+- **Overclaim:** "validity for every weight during training" (training uses the elastic layer; limits at every
+  instant need W <= W_bar). Reworded.
+- **Gaps closed in the text:** kappa_f >= 1 and J(z_f) <= alpha/2 <= W_bar in the network-alone proof; tolerances do
+  not accumulate along the induction (terminal level alpha(1+1e-8) < certified 4.229); "finite outputs"; the
+  closed-loop cost bound is W0/a + 1/2 x'(E - P_inf)x (<= W0/a + alpha_s/2), not W0/a; what exactly is sampled
+  (code-accepted subset; tolerance 1e-9 on the events); informal Theorem 1(ii) restricted to bounded-cost starting
+  sets; x0 row in the normalized constraints; E >= P_inf listed in the curvature lemma; alpha = 3.92 vs 4.19
+  explained; the network-alone remark in rem:full reconciled with the scheme (a cheap J <= W_bar check would make the
+  continuous-time limits deterministic; not used); sample-count notation n, f (was K, k: clashes); leftovers from
+  the Lipschitz approach; "margins far above rounding" replaced by the number (-1.5e-8). Not changed: other
+  notation overloads (S, M, rho, lambda used for several objects) — to tidy before a submission.
+
+**Final validation** (`benchmarks/final_eval.py`, results/final_eval/summary.json; 60 test states x 10 s; network
+s5_proj_rev01, rows cost level 25, anchored guard; network runs pinned to core 2, alone; solver/fixed-sampling runs
+3 in parallel on cores 2/4/6). Realized cost vs online solver (optimized sampling, SLSQP warm start + acceptance):
+- fixed sampling (uniform 0.25 s, convex program each period): +4.8 % median, [+0.2, +28.9] %, never cheaper;
+- network + rule and network alone: -1.4 % median, [-5.8, +0.003] %, cheaper on 58 / 57 of 60 (the solver is local).
+- max |x2|: 3.4975 / 3.4862 / 3.49978 / 3.49979. Rule: 0 check failures in 20 050 steps, decrease up to 1.8e-13,
+  acceptance median 98 % (worst run 75 %), first plan always accepted, terminal plan never needed, guard never moved.
+  Network alone: smallest decrease ratio 0.993.
+- Time per instant: solver mean 0.92 s, median 0.15 s, max 8.7 s (always above 10 ms); fixed sampling 9.2 ms (with
+  QP construction; its budget is 0.25 s); network + rule 5.5 ms mean, 8.1 ms max; alone 4.4 / 7.5 ms; 0 steps above
+  10 ms. First step of the rule scheme (uniform-grid program) up to 85 ms, excluded.
+- Figures: results/final_eval/plots/{closed_loop,cost_time,stat}.png (`benchmarks/plot_final.py`).
+- Report: Sec. Validation rewritten: final configuration first (closed loop of 4 controllers, open loop, statistical,
+  robustness), earlier evaluations moved to a subsection "How the final configuration was chosen" with their settings
+  stated (rows M = 347, first network, unpinned timing). Old figures of s5_proj dropped from the report.
+- Best known optimum recomputed with the final rows (`step5_optimum.py --cost-level 25`, extra start = earlier best):
+  running (results/final_eval/optimum).
