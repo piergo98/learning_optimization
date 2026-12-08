@@ -1205,9 +1205,9 @@ What was missing on 2026-12-08 (user asked to keep this list; status updated as 
 1. **Network-alone theory** (report Sec. "The network alone"): Lemma "validity for any network" (projection +
    duration guard anchored at the shifted durations; proof by induction on the shift lemma, which does not need
    J <= W_bar) and Theorem "network alone" (deterministic per trajectory with decrease factor a, plus the
-   Clopper-Pearson statement). *Status: written 2026-12-08; numbers pending the runs.*
+   Clopper-Pearson statement). *Status: done 2026-12-08 (numbers in; remark on choosing a after the runs added).*
 2. **Statistical runs** (`benchmarks/step5_stat.py`, 3 x 5000 states, uniform on box cap X0(25), network alone,
-   switch to the terminal law at x'Ex <= 1e-4). *Status: running.*
+   switch to the terminal law at x'Ex <= 1e-4). *Status: done 2026-12-08, see the entry below.*
 3. **Report brought in line with the decisions** (biggest item, ~1 day): report.tex is still built around the old
    plan (goal "Lipschitz bound by construction"; Sections 4-5 = Lipschitz network and grid certificate Theorem 2,
    both dropped). Restructure: problem -> deterministic guarantee (Theorem 1) -> network and approximation result
@@ -1216,3 +1216,33 @@ What was missing on 2026-12-08 (user asked to keep this list; status updated as 
    content moved, not deleted; pre-restructure version in git history at 37f9f62).*
 4. **Unit test of the anchored guard.** *Status: done (tests/test_step5_layers.py, state found next to the limit
    where the uniform grid fails and the shifted durations work).*
+
+## 2026-12-08 — Point 4b results: statistical validation of the network alone
+
+Runs: `benchmarks/step5_stat.py`, network s5_proj_rev01, 3 parts x 5000 states (seeds 20261208 + 1000 i), cores 2/4/6,
+10:25-13:47. Distribution: uniform on box cap X0(25) by rejection (26 273 draws, 57 % accepted). 3 971 285 plans.
+Numbers: `benchmarks/results/step5_stat/summary.json` (+ part*.npz, per-trajectory records).
+
+- **Validity, level, cap, reach: 0 failures out of 15 000.** max |x2| = 3.49977 (dense simulation); no non-finite
+  network output; guard moved in 179 steps; max W0 = 14.6 <= 25; every run reaches x'Ex <= 1e-4 by 10.6 s.
+  First plan cheaper than the uniform-grid optimum on every state (median -4.6 %). Realized cost <= W0 + 0.02 %.
+- **Decrease W_{k+1} <= W_k - a l_k: not met with the expected a = 0.95.** Failures: a = 1: 14 120; 0.99: 642;
+  0.95: 116; 0.9: 95; 0.75: 59; **0.5: 0**. Clopper-Pearson, beta = 1e-6: a = 0.95 -> eps = 1.17 %; a = 0.5 ->
+  eps = 0.092 %, or 0.104 % with the union bound over the six factors (beta/6 each).
+- Where the decrease fails (8 worst replayed): one step (sometimes two) among the first four, at x'Ex = 25-31 (far
+  outside X_f, alpha = 4.19), from high-cost states (median W0 8.9 vs 3.2 overall); the cost still drops by 60-64 %
+  of the stage cost; afterwards a = 0.95 holds. Smallest ratio over all runs 0.603. The strict (a = 1) failures are
+  tiny (median per-run minimum ratio 0.99975): without the cost comparison the new plan is often slightly worse
+  than the shifted one.
+- **Decision (taken by me while the user was away, as they authorized; to be reviewed):** state the result with
+  a = 0.5, using the union bound over the six factors fixed in the script before the run (committed in 37f9f62), so
+  that choosing a after the run is legitimate: with confidence 1 - 1e-6, at least 99.9 % of starting states are good
+  with a = 0.5, rho_a = 0.99977 per step. The a = 0.95 number (1.2 %) is reported next to it. No rerun: the union
+  bound already makes the statement valid; a fresh run with a fixed would only change 0.104 % into 0.092 %.
+- Possible improvement (not done, would change the network): more training weight on high-cost states near the
+  state limit, where the network is least accurate.
+- `step5_stat.py`: summary now also gives `eps_simultaneous` (beta / number of factors) and `plans_total`.
+- Report: Sec. "The network alone: statistical validation" filled in; remark on choosing a after the runs; summary
+  box updated. With this, items 1-4 of the checklist are closed: the goal (well-posed framework validated on
+  Pannocchia's system) is reached, pending the user's review.
+

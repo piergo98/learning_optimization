@@ -1,0 +1,139 @@
+part 1: 5000 states in X0 out of 8626 drawn
+500 done; failures so far 3 (relaxed 0.95)
+1000 done; failures so far 4 (relaxed 0.95)
+1500 done; failures so far 9 (relaxed 0.95)
+2000 done; failures so far 10 (relaxed 0.95)
+2500 done; failures so far 15 (relaxed 0.95)
+3000 done; failures so far 18 (relaxed 0.95)
+3500 done; failures so far 24 (relaxed 0.95)
+4000 done; failures so far 29 (relaxed 0.95)
+4500 done; failures so far 33 (relaxed 0.95)
+5000 done; failures so far 37 (relaxed 0.95)
+{
+ "K": 5000,
+ "drawn": 8626,
+ "acceptance_rate_X0": 0.5796429399489914,
+ "cost_level": 25.0,
+ "distribution": "uniform on x0_box cap X0(cost level)",
+ "checks": {
+  "valid": {
+   "failures": 0,
+   "eps": {
+    "0.001": 0.0013805971534753643,
+    "1e-06": 0.0027592882584448093
+   }
+  },
+  "level": {
+   "failures": 0,
+   "eps": {
+    "0.001": 0.0013805971534753643,
+    "1e-06": 0.0027592882584448093
+   }
+  },
+  "cap": {
+   "failures": 0,
+   "eps": {
+    "0.001": 0.0013805971534753643,
+    "1e-06": 0.0027592882584448093
+   }
+  },
+  "decr": {
+   "failures": 4709,
+   "eps": {
+    "0.001": 0.9515358835031221,
+    "1e-06": 0.9562801698488153
+   }
+  },
+  "reach": {
+   "failures": 0,
+   "eps": {
+    "0.001": 0.0013805971534753643,
+    "1e-06": 0.0027592882584448093
+   }
+  },
+  "all": {
+   "failures": 4709,
+   "eps": {
+    "0.001": 0.9515358835031221,
+    "1e-06": 0.9562801698488153
+   }
+  }
+ },
+ "relaxed": {
+  "1": {
+   "failures": 4709,
+   "eps": {
+    "0.001": 0.9515358835031221,
+    "1e-06": 0.9562801698488153
+   }
+  },
+  "0.99": {
+   "failures": 209,
+   "eps": {
+    "0.001": 0.05127649370150641,
+    "1e-06": 0.05679857038466937
+   }
+  },
+  "0.95": {
+   "failures": 37,
+   "eps": {
+    "0.001": 0.011957551641277594,
+    "1e-06": 0.014900554377633988
+   }
+  },
+  "0.9": {
+   "failures": 30,
+   "eps": {
+    "0.001": 0.010195083943841029,
+    "1e-06": 0.01294945405729363
+   }
+  },
+  "0.75": {
+   "failures": 18,
+   "eps": {
+    "0.001": 0.007058024336259296,
+    "1e-06": 0.009431470014768881
+   }
+  },
+  "0.5": {
+   "failures": 0,
+   "eps": {
+    "0.001": 0.0013805971534753643,
+    "1e-06": 0.0027592882584448093
+   }
+  }
+ },
+ "alpha_min": {
+  "min": 0.6319355844317228,
+  "p1": 0.9691597925667603,
+  "median": 0.9997494863813741
+ },
+ "steps_violating_strong": 186602,
+ "candidate_failed": 0,
+ "guard_steps": 68,
+ "max_abs_x2": 3.499765032730246,
+ "W0_max": 14.538318471622192,
+ "first_plan_vs_uniform": {
+  "median": -0.046545868251437084,
+  "max": -7.734911026977532e-05,
+  "share_not_worse": 1.0
+ },
+ "started_in_Xf": 772,
+ "t_enter_Xf": {
+  "median": 0.29377673147246236,
+  "max": 1.447442865351702
+ },
+ "realized_minus_W0_rel": {
+  "median": -0.0011555598094736114,
+  "max": 0.00021281828404360847
+ },
+ "t_reach": {
+  "median": 8.552738602853449,
+  "max": 10.607749840081356
+ },
+ "steps": {
+  "median": 279.0,
+  "max": 355
+ }
+}
+DONE

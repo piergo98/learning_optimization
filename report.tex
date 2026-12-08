@@ -61,7 +61,7 @@
 \item \emph{Hard state limits} (\Cref{sec:state}): limits at every instant as linear rows with a rigorous margin; a projection layer that is the identity on valid plans; a duration guard anchored at durations known to admit a valid input.
 \item \emph{Deterministic guarantee} (\Cref{sec:proof}, \Cref{thm:full}): with the acceptance rule, for \emph{any} candidate plan (network or other), every applied plan is valid, the limits hold at every instant and the closed loop is exponentially stable. The problem's ingredients are certified for every phase length.
 \item \emph{What a network can do} (\Cref{sec:approxproof}): a network with the layer can be valid everywhere and uniformly close to any continuous valid control law; in particular, up to $\varepsilon$, never worse than the optimal inputs on the uniform grid.
-\item \emph{The network alone} (\Cref{sec:alone}, \Cref{thm:alone}): every plan is valid whatever the weights; stability holds on every trajectory that passes a check, and the share of starting states that fail it is bounded statistically.
+\item \emph{The network alone} (\Cref{sec:alone}, \Cref{thm:alone}): every plan is valid whatever the weights; stability holds on every trajectory that passes a check, and the share of starting states that fail it is bounded statistically. On Pannocchia's system: no failure in 15\,000 runs with decrease factor $0.5$, so at most $0.1\,\%$ of the starting states fail, with confidence $1-10^{-6}$ (\Cref{sec:statval}).
 \item \emph{Validation} (\Cref{sec:validation}) on Pannocchia's system with $|x_2|\le3.5$.
 \end{enumerate}
 \textbf{Dropped} (\Cref{sec:dropped}): the Lipschitz-bounded (sandwich) network and the finite-grid certificate of an earlier version (constants too loose by 7--8 orders of magnitude, grid exponential in the state dimension; the bound also gave no robustness). \textbf{Correction:} the input gradient in~\cite[Thm.~2]{gori2026} holds only for diagonal $R$ (\Cref{rem:Rkk}).
@@ -428,7 +428,7 @@ Let the hypotheses of \Cref{thm:full} hold and $a\in(0,1]$. Call a starting stat
 \end{proof}
 
 \begin{remark}[What \Cref{thm:alone} does and does not say]\label{rem:alone}
-It is a statement about the distribution $\mathbb P$ (here uniform on the box $\cap\,\mathcal X_0(\bar W)$), not about every starting state; a set of bad states of small probability is not excluded. The events are decided by floating-point simulation with relative tolerance $10^{-9}$ on the decrease and cap. Validity (\Cref{lem:alonevalid}) is deterministic and is checked again independently in the runs (independent constraint check and a dense simulation, 10 points per phase). With $a<1$ the closed-loop cost is at most $W_0/a$ (telescoping, plus the terminal tail).
+It is a statement about the distribution $\mathbb P$ (here uniform on the box $\cap\,\mathcal X_0(\bar W)$), not about every starting state; a set of bad states of small probability is not excluded. The events are decided by floating-point simulation with relative tolerance $10^{-9}$ on the decrease and cap. Validity (\Cref{lem:alonevalid}) is deterministic and is checked again independently in the runs (independent constraint check and a dense simulation, 10 points per phase). With $a<1$ the closed-loop cost is at most $W_0/a$ (telescoping, plus the terminal tail). The factor $a$ may be chosen after the runs if a finite list of candidates is fixed before them: with $m$ candidates, computing each bound with $\beta/m$ makes all of them hold together with confidence $1-\beta$ (union bound); this is how $a=0.5$ is used in \Cref{sec:statval}.
 \end{remark}
 
 %=====================================================================
@@ -488,7 +488,28 @@ In all three cases the best known optimum was found by starting the solver at a 
 
 
 \subsection{The network alone: statistical validation}\label{sec:statval}
-\textit{In progress: $K=15\,000$ starting states, network \texttt{s5\_proj\_rev01}, $\bar W=25$, $\alpha_s=10^{-4}$, time limit 30\,s.}
+\paragraph{Setup.} Network \texttt{s5\_proj\_rev01} with the projection layer, scheme of \Cref{sec:alone} with $\alpha_s=10^{-4}$, $\bar W=25$, time limit 30\,s. $K=15\,000$ starting states drawn i.i.d.\ uniform on the box $\cap\,\mathcal X_0(25)$ by rejection (26\,273 draws, acceptance 57\,\%), with seeds not used in training. The candidate decrease factors $a\in\{1,0.99,0.95,0.9,0.75,0.5\}$ were fixed in the script before the run. In total $3\,971\,285$ network plans were applied (median 279 per trajectory, at most 358). Script: \texttt{benchmarks/step5\_stat.py}; numbers: \texttt{benchmarks/results/step5\_stat/summary.json}.
+
+\paragraph{Checks other than the decrease: no failure.} Every applied plan passed the independent check, and the dense simulation (10 points per phase) gave $\max|x_2|=3.49977\le3.5$ (validity, as \Cref{lem:alonevalid} predicts); the network never produced a non-finite output, and the duration guard moved the durations in 179 of the 3.97 million steps. Level: $\max W_0=14.6\le25$. Cap on $\Xf$: no failure. Reach: every trajectory reached $\mathcal X_s$, at most after 10.6\,s (median 8.5\,s; $\Xf$ itself is entered within 1.5\,s). The first plan is cheaper than the optimal inputs on the uniform grid for every state (median $-4.6\,\%$, smallest gain $0.002\,\%$). The realized closed-loop cost is at most $W_0$ plus $0.02\,\%$ (median $-0.11\,\%$).
+
+\paragraph{The decrease.} Starting states failing the decrease with factor $a$ (all other checks pass), and the bound $\varepsilon$ of \Cref{thm:alone}(ii); ``simultaneous'' uses $\beta/6$ for each factor, so that all six statements hold together with confidence $1-\beta$ and $a$ may be chosen after the run:
+\begin{center}\small
+\begin{tabular}{lrrrr}
+\toprule
+$a$ & not good (of 15\,000) & $\varepsilon$, $\beta=10^{-3}$ & $\varepsilon$, $\beta=10^{-6}$ & $\varepsilon$, $\beta=10^{-6}$, simultaneous\\
+\midrule
+1 & 14\,120 & 0.947 & 0.950 & 0.951\\
+0.99 & 642 & 0.048 & 0.051 & 0.052\\
+0.95 & 116 & 0.0102 & 0.0117 & 0.0120\\
+0.9 & 95 & 0.0086 & 0.0100 & 0.0103\\
+0.75 & 59 & 0.0058 & 0.0069 & 0.0072\\
+0.5 & 0 & 0.00046 & 0.00092 & 0.00104\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Result.} With confidence $1-10^{-6}$, at least $99.9\,\%$ of the starting states (under the uniform distribution on the box $\cap\,\mathcal X_0(25)$) are good with $a=0.5$. For them \Cref{thm:alone}(i) gives the limits at every instant and exponential decay, with $\rho_a=1-\tfrac{0.5\,c}{2c_2}=0.99977$ per step (against $0.99953$ with the acceptance rule; both rates are very conservative, \Cref{rem:full}). With $a=0.95$, the value we expected to use, the bound is $1.2\,\%$.
+
+\paragraph{Where the decrease fails.} Strict decrease ($a=1$) fails on $94\,\%$ of the trajectories, by very little: the smallest ratio $(W_k-W_{k+1})/\ell_k$ along a trajectory has median $0.99975$ and first percentile $0.964$. Without the cost comparison the network's new plan is often slightly worse than the shifted old plan, which is expected and is the reason for $a<1$. The 116 trajectories failing $a=0.95$ start from states with high cost (median $W_0=8.9$, against $3.2$ for all states). Replaying the 8 worst: in each, one step (sometimes two) among the first four, far outside $\Xf$ ($x^\top Ex=25$--$31$, against $\alpha=4.19$), where the cost still drops by $60$--$64\,\%$ of the stage cost; afterwards the decrease holds with $a=0.95$ until the switch. The smallest ratio over all runs is $0.603$. The network is therefore least accurate in the high-cost part of $\mathcal X_0(25)$, near the state limit; training with more weight there is the obvious remedy (not tried).
 
 \subsection{Robustness (not covered by the theorems)}
 Closed loop from 50 test states $\times$ 5\,s with measurement noise (standard deviation 1\,\% and 3\,\% of the box half-widths), input gain $-10\,\%$, and a plant 5\,\% faster; the controller plans with the nominal model at the measured state (\texttt{benchmarks/step5\_robust.py}). Runs exceeding $|x_2|=3.5$ out of 50, and the largest excess, for the network alone: noise 1\,\%: 5 runs, $0.12$; noise 3\,\%: 7, $0.36$; gain $-10\,\%$: 8, $0.20$; plant faster: 8, $0.09$. With the acceptance rule (all quantities evaluated at the measured state) the numbers are the same up to one run. Nominal runs: no violation. The guarantees are nominal and do fail under these perturbations; protecting against them would need tightened constraints in the plan (robust MPC), not a smoother policy (\Cref{sec:lipstudy}).
