@@ -1195,3 +1195,24 @@ Line-by-line re-read of the proof against the code, plus independent adversarial
 - **Decided with the user (2026-12-08): Lipschitz bounds dropped.** Keep the unbounded network as the main one; the bound gives no
   guarantee and no robustness (gamma = 20 had higher acceptance for ~0.3 % cost, not pursued). The sandwich code
   stays in src/lipschitz.py as an option. Robustness to noise would need tightened constraints in the plan, not a smoother policy.
+
+## 2026-12-08 — Goal agreed with the user, and the checklist to reach it
+
+**Goal now:** a framework that is well-posed theoretically and validated on the simplest system (Pannocchia's,
+with state limits). Optional items (per-time decay rate, constraint tightening for noise) are set aside. The
+linearized cart-pole (with the final ~50 000-run statistical validation) stays the very last step.
+What was missing on 2026-12-08 (user asked to keep this list; status updated as items close):
+1. **Network-alone theory** (report Sec. "The network alone"): Lemma "validity for any network" (projection +
+   duration guard anchored at the shifted durations; proof by induction on the shift lemma, which does not need
+   J <= W_bar) and Theorem "network alone" (deterministic per trajectory with decrease factor a, plus the
+   Clopper-Pearson statement). *Status: written 2026-12-08; numbers pending the runs.*
+2. **Statistical runs** (`benchmarks/step5_stat.py`, 3 x 5000 states, uniform on box cap X0(25), network alone,
+   switch to the terminal law at x'Ex <= 1e-4). *Status: running.*
+3. **Report brought in line with the decisions** (biggest item, ~1 day): report.tex is still built around the old
+   plan (goal "Lipschitz bound by construction"; Sections 4-5 = Lipschitz network and grid certificate Theorem 2,
+   both dropped). Restructure: problem -> deterministic guarantee (Theorem 1) -> network and approximation result
+   -> network-alone probabilistic guarantee -> validation; dropped parts to a short appendix or removed.
+   *Status: done 2026-12-08 (report.tex restructured: Secs 1-12 + Appendix A "Approaches tried and dropped";
+   content moved, not deleted; pre-restructure version in git history at 37f9f62).*
+4. **Unit test of the anchored guard.** *Status: done (tests/test_step5_layers.py, state found next to the limit
+   where the uniform grid fails and the shifted durations work).*
