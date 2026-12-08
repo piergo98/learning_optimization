@@ -1285,5 +1285,10 @@ s5_proj_rev01, rows cost level 25, anchored guard; network runs pinned to core 2
 - Report: Sec. Validation rewritten: final configuration first (closed loop of 4 controllers, open loop, statistical,
   robustness), earlier evaluations moved to a subsection "How the final configuration was chosen" with their settings
   stated (rows M = 347, first network, unpinned timing). Old figures of s5_proj dropped from the report.
-- Best known optimum recomputed with the final rows (`step5_optimum.py --cost-level 25`, extra start = earlier best):
-  running (results/final_eval/optimum).
+- **Best known optimum recomputed with the final rows** (`step5_optimum.py --cost-level 25`, starts: uniform grid,
+  network, 4 random, earlier best; results/final_eval/optimum/summary.json): network first plan +0.18 % median,
+  +0.36 % p90, +0.60 % max, within 1 % on 100/100; solver from the uniform grid +1.66 % median, +6.3 % max, within
+  1 % on 39/100. The reference moved by at most 0.003 % vs the earlier one (old rows). Not certified global.
+  Incident: one random start had no valid input and qpOASES raised (part 50-99 crashed after 48 states, nothing
+  saved); fixed by skipping such starts (try/except), part rerun as 50-75 and 75-100; random-start seed = absolute
+  test index.

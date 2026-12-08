@@ -1,0 +1,26 @@
+{
+ "n": 100,
+ "network_valid": 100,
+ "network": {
+  "median": 0.001846303220276107,
+  "p90": 0.0035974513965672146,
+  "max": 0.005982744555677863,
+  "min": 0.00011676874928145928,
+  "within_1pct": 1.0
+ },
+ "solver_from_uniform": {
+  "median": 0.016560831566467996,
+  "p90": 0.03359984696750922,
+  "max": 0.06313894293487222,
+  "min": 8.084740674299397e-09,
+  "within_1pct": 0.39
+ },
+ "improvement_over_earlier_reference": {
+  "median": 6.886681326300736e-14,
+  "max": 2.612866058795795e-05
+ },
+ "best_found_by": {
+  "earlier best": 95,
+  "network s5_proj_rev01": 5
+ }
+}

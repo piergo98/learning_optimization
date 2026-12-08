@@ -1,0 +1,201 @@
+uniform grid           J=1.38872 valid=True success=True 9.1s
+network s5_proj_rev01  J=1.34925 valid=True success=True 7.0s
+random 0               J=1.36320 valid=True success=True 8.5s
+random 1               J=1.36320 valid=True success=True 8.9s
+random 2               J=1.38891 valid=True success=True 9.8s
+random 3               J=1.36293 valid=True success=True 9.6s
+earlier best           J=1.34797 valid=True success=True 0.0s
+best: earlier best 1.347974699289406
+uniform grid           J=3.19070 valid=True success=True 8.9s
+network s5_proj_rev01  J=3.12093 valid=True success=True 7.8s
+random 0               J=3.19389 valid=True success=True 9.9s
+random 1               J=3.19389 valid=True success=True 9.1s
+random 2               J=3.19070 valid=True success=True 9.1s
+random 3               J=3.18951 valid=True success=True 8.9s
+earlier best           J=3.11616 valid=True success=True 0.1s
+best: earlier best 3.1161622113284184
+uniform grid           J=2.87125 valid=True success=True 9.6s
+network s5_proj_rev01  J=2.80522 valid=True success=True 7.7s
+random 0               J=2.87125 valid=True success=True 9.6s
+random 1               J=3.52606 valid=True success=True 10.0s
+random 2               J=3.52606 valid=True success=True 10.4s
+random 3               J=2.87124 valid=True success=True 10.0s
+earlier best           J=2.80039 valid=True success=True 0.1s
+best: earlier best 2.800391283590787
+uniform grid           J=2.86157 valid=True success=True 6.1s
+network s5_proj_rev01  J=2.85188 valid=True success=True 4.2s
+random 0               J=2.85555 valid=True success=True 6.8s
+random 1               J=2.86455 valid=True success=True 4.8s
+random 2               J=2.86454 valid=True success=True 2.6s
+random 3               J=2.85745 valid=True success=True 2.6s
+earlier best           J=2.85079 valid=True success=True 0.0s
+best: earlier best 2.8507932654977033
+uniform grid           J=6.00409 valid=True success=True 9.9s
+network s5_proj_rev01  J=5.81926 valid=True success=True 10.0s
+random 0               J=6.01429 valid=True success=True 9.0s
+random 1               J=5.84797 valid=True success=True 8.8s
+random 2               J=6.00409 valid=True success=True 10.7s
+random 3               J=5.98940 valid=True success=True 9.6s
+earlier best           J=5.81187 valid=True success=True 1.2s
+best: earlier best 5.811869619691832
+uniform grid           J=6.51928 valid=True success=True 8.4s
+network s5_proj_rev01  J=6.39011 valid=True success=True 7.1s
+random 0               J=6.51890 valid=True success=True 8.6s
+random 1               J=8.02207 valid=True success=True 8.6s
+random 2               J=6.42735 valid=True success=True 12.4s
+random 3               J=6.40158 valid=True success=True 9.2s
+earlier best           J=6.37552 valid=True success=True 0.1s
+best: earlier best 6.375522604957914
+uniform grid           J=0.64369 valid=True success=True 7.7s
+network s5_proj_rev01  J=0.63207 valid=True success=True 8.3s
+random 0               J=0.64411 valid=True success=True 7.2s
+random 1               J=0.63410 valid=True success=True 6.6s
+random 2               J=0.64369 valid=True success=True 7.3s
+random 3               J=0.64369 valid=True success=True 6.7s
+earlier best           J=0.63194 valid=True success=True 0.0s
+best: earlier best 0.6319368501861474
+uniform grid           J=3.99159 valid=True success=True 9.4s
+network s5_proj_rev01  J=3.88614 valid=True success=True 6.8s
+random 0               J=5.06369 valid=True success=True 10.9s
+random 1               J=3.91780 valid=True success=True 9.1s
+random 2               J=3.99159 valid=True success=True 9.3s
+random 3               J=3.98877 valid=True success=True 9.4s
+earlier best           J=3.87980 valid=True success=True 0.1s
+best: earlier best 3.8798031511778954
+uniform grid           J=7.57202 valid=True success=True 8.6s
+network s5_proj_rev01  J=7.28999 valid=True success=True 9.9s
+random 0               J=7.33300 valid=True success=True 8.1s
+random 1               J=7.57202 valid=True success=True 8.2s
+random 2               J=7.33897 valid=True success=True 11.1s
+random 3               J=7.62421 valid=True success=True 10.6s
+earlier best           J=7.27727 valid=True success=True 1.8s
+best: earlier best 7.277268719932169
+uniform grid           J=1.31639 valid=True success=True 8.9s
+network s5_proj_rev01  J=1.31305 valid=True success=True 7.1s
+random 0               J=1.31390 valid=True success=True 8.3s
+random 1               J=1.31639 valid=True success=True 9.5s
+random 2               J=1.31638 valid=True success=True 8.6s
+random 3               J=1.31639 valid=True success=True 9.2s
+earlier best           J=1.31305 valid=True success=True 0.0s
+best: earlier best 1.3130480658520858
+uniform grid           J=1.63635 valid=True success=True 5.0s
+network s5_proj_rev01  J=1.63394 valid=True success=True 5.6s
+random 0               J=1.64074 valid=True success=True 5.6s
+random 1               J=1.63759 valid=True success=True 4.4s
+random 2               J=1.63759 valid=True success=True 6.1s
+random 3               J=1.63555 valid=True success=True 5.1s
+earlier best           J=1.63337 valid=True success=True 0.1s
+best: earlier best 1.633366633855069
+uniform grid           J=0.75779 valid=True success=True 8.9s
+network s5_proj_rev01  J=0.75495 valid=True success=True 7.4s
+random 0               J=0.75571 valid=True success=True 8.9s
+random 1               J=0.75779 valid=True success=True 10.0s
+random 2               J=0.75571 valid=True success=True 9.7s
+random 3               J=0.76333 valid=True success=True 9.0s
+earlier best           J=0.75495 valid=True success=True 0.0s
+best: network s5_proj_rev01 0.754947085836022
+uniform grid           J=0.46556 valid=True success=True 7.3s
+network s5_proj_rev01  J=0.45572 valid=True success=True 6.2s
+random 0               J=0.46560 valid=True success=True 6.6s
+random 1               J=0.57370 valid=True success=True 5.1s
+random 2               J=0.57368 valid=True success=True 5.2s
+random 3               J=0.46562 valid=True success=True 5.1s
+earlier best           J=0.45539 valid=True success=True 0.0s
+best: earlier best 0.45538884061160895
+uniform grid           J=11.33182 valid=True success=True 8.8s
+network s5_proj_rev01  J=11.19218 valid=True success=True 7.6s
+random 0               J=11.32167 valid=True success=True 8.4s
+random 1               J=11.37755 valid=True success=True 7.6s
+random 2               J=11.32167 valid=True success=True 10.2s
+random 3               J=11.32167 valid=True success=True 8.4s
+earlier best           J=11.15616 valid=True success=True 1.4s
+best: earlier best 11.156157693877615
+uniform grid           J=2.72434 valid=True success=True 9.0s
+network s5_proj_rev01  J=2.70134 valid=True success=True 7.0s
+random 0               J=2.72434 valid=True success=True 9.9s
+random 1               J=2.71667 valid=True success=True 9.2s
+random 2               J=2.70679 valid=True success=True 8.6s
+random 3               J=2.70679 valid=True success=True 9.5s
+earlier best           J=2.70048 valid=True success=True 0.1s
+best: earlier best 2.700477822388644
+uniform grid           J=5.77460 valid=True success=True 5.2s
+network s5_proj_rev01  J=5.54891 valid=True success=True 6.4s
+random 0               J=5.79518 valid=True success=True 3.6s
+random 1               J=5.58317 valid=True success=True 5.6s
+random 2               J=5.78614 valid=True success=True 5.2s
+random 3               J=5.78027 valid=True success=True 3.9s
+earlier best           J=5.54268 valid=True success=True 1.6s
+best: earlier best 5.542676988805688
+uniform grid           J=1.90655 valid=True success=True 8.8s
+network s5_proj_rev01  J=1.90276 valid=True success=True 7.2s
+random 0               J=1.90408 valid=True success=True 8.8s
+random 1               J=1.90488 valid=True success=True 8.9s
+random 2               J=1.90363 valid=True success=True 8.5s
+random 3               J=1.90655 valid=True success=True 9.0s
+earlier best           J=1.90263 valid=True success=True 0.0s
+best: earlier best 1.9026270556242284
+uniform grid           J=2.61313 valid=True success=True 12.3s
+network s5_proj_rev01  J=2.61313 valid=True success=True 9.8s
+random 0               J=2.61313 valid=True success=True 11.7s
+random 1               J=2.61313 valid=True success=True 12.3s
+random 2               J=2.61313 valid=True success=True 12.8s
+random 3               J=2.61313 valid=True success=True 12.4s
+earlier best           J=2.61313 valid=True success=True 0.1s
+best: earlier best 2.6131347722053087
+uniform grid           J=3.90069 valid=True success=True 8.6s
+network s5_proj_rev01  J=3.88383 valid=True success=True 6.7s
+random 0               J=3.98900 valid=True success=True 9.1s
+random 1               J=3.90689 valid=True success=True 8.6s
+random 2               J=3.90069 valid=True success=True 8.5s
+random 3               J=3.98539 valid=True success=True 9.0s
+earlier best           J=3.88220 valid=True success=True 0.0s
+best: earlier best 3.8821965011618587
+uniform grid           J=3.41442 valid=True success=True 8.3s
+network s5_proj_rev01  J=3.41254 valid=True success=True 6.7s
+random 0               J=3.41442 valid=True success=True 8.0s
+random 1               J=3.41442 valid=True success=True 8.6s
+random 2               J=3.41299 valid=True success=True 8.1s
+random 3               J=3.41442 valid=True success=True 8.5s
+earlier best           J=3.41254 valid=True success=True 0.0s
+best: network s5_proj_rev01 3.412542155350345
+uniform grid           J=8.33291 valid=True success=True 8.7s
+network s5_proj_rev01  J=7.98909 valid=True success=True 8.7s
+random 0               J=8.32574 valid=True success=True 8.2s
+random 1               J=8.35662 valid=True success=True 8.9s
+random 2               J=8.03146 valid=True success=True 12.4s
+random 3               J=8.35662 valid=True success=True 7.9s
+earlier best           J=7.98156 valid=True success=True 1.6s
+best: earlier best 7.981559887028221
+uniform grid           J=8.39538 valid=True success=True 8.8s
+network s5_proj_rev01  J=8.25040 valid=True success=True 7.2s
+random 0               J=8.29184 valid=True success=True 10.1s
+random 1               J=8.42271 valid=True success=True 8.9s
+random 2               J=8.40111 valid=True success=True 10.8s
+random 3               J=8.39538 valid=True success=True 9.5s
+earlier best           J=8.23435 valid=True success=True 1.6s
+best: earlier best 8.234351641445686
+uniform grid           J=0.73772 valid=True success=True 8.8s
+network s5_proj_rev01  J=0.71218 valid=True success=True 6.2s
+random 0               J=0.72083 valid=True success=True 8.3s
+random 1               J=0.72096 valid=True success=True 9.5s
+random 2               J=0.73751 valid=True success=True 8.2s
+random 3               J=0.72096 valid=True success=True 7.4s
+earlier best           J=0.71093 valid=True success=True 0.0s
+best: earlier best 0.7109345937568686
+uniform grid           J=3.90809 valid=True success=True 6.0s
+network s5_proj_rev01  J=3.90329 valid=True success=True 7.8s
+random 0               J=3.92062 valid=True success=True 3.5s
+random 1               J=3.90809 valid=True success=True 6.9s
+random 2               J=3.90885 valid=True success=True 5.2s
+random 3               J=3.92061 valid=True success=True 4.6s
+earlier best           J=3.90229 valid=True success=True 1.8s
+best: earlier best 3.902288940232662
+uniform grid           J=4.72202 valid=True success=True 11.0s
+network s5_proj_rev01  J=4.71407 valid=True success=True 7.6s
+random 0               J=4.72223 valid=True success=True 12.6s
+random 1               J=4.72223 valid=True success=True 11.1s
+random 2               J=4.78026 valid=True success=True 8.3s
+random 3               J=4.72223 valid=True success=True 12.2s
+earlier best           J=4.71340 valid=True success=True 0.1s
+best: earlier best 4.713399894160095
+DONE

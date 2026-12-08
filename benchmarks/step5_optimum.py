@@ -44,9 +44,10 @@ def main(argv=None):
         extra = None
         if args.extra_starts:
             e = np.load(args.extra_starts, allow_pickle=True)
-            assert np.allclose(e['x0'], X)
-            extra = list(zip(e['best_u'], e['best_delta']))
-        recs = [best_known(x, args, k, None if extra is None else extra[k]) for k, x in enumerate(X)]
+            plans = {tuple(np.round(x, 12)): (u, d) for x, u, d in zip(e['x0'], e['best_u'], e['best_delta'])}
+            extra = [plans[tuple(np.round(x, 12))] for x in X]   # every state must be in the earlier file
+        a = args.test_range[0]
+        recs = [best_known(x, args, a + k, None if extra is None else extra[k]) for k, x in enumerate(X)]
         keys = recs[0].keys()
         np.savez(os.path.join(args.out, 'optimum_test_%d_%d.npz' % tuple(args.test_range)),
                  **{k: np.array([r[k] for r in recs]) for k in keys})
@@ -85,7 +86,10 @@ def best_known(x0, args, seed, extra=None):
         d = p.delta_min + (p.T - p.N * p.delta_min) * rng.dirichlet(np.ones(p.N) * 2)
         d = np.clip(d, p.delta_min, p.delta_max)
         d = d * p.T / d.sum()
-        u, _, ok = cs.uniform_qp(x0, delta=d)
+        try:
+            u, _, ok = cs.uniform_qp(x0, delta=d)
+        except RuntimeError:            # qpOASES raises when these durations admit no valid input
+            ok = False
         if ok:
             starts[f'random {k}'] = (u, d)
     if extra is not None:
