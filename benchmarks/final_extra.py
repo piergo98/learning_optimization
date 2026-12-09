@@ -310,12 +310,29 @@ def fig_phases(p, O, data):
     ax[0].set_xlabel('phase index i')
     ax[0].set_ylabel(r'duration $\delta_i$ [s]')
     ax[0].legend(fontsize=6.5, frameon=False, loc='upper left')
-    # switching times network vs optimum
-    tn, to = np.cumsum(Dn, 1)[:, :-1], np.cumsum(Do, 1)[:, :-1]
-    ax[1].plot(to.ravel(), tn.ravel(), '.', ms=1.5, alpha=0.4, color=COL_NETPLAN)
-    ax[1].plot([0, 10], [0, 10], color='#000000', lw=0.8)
-    ax[1].set_xlabel('switching time, optimum [s]')
-    ax[1].set_ylabel('switching time, network [s]')
+    # length of the phase in progress at time t: the two schedules compared at the same time, not by
+    # phase index (a phase inserted early shifts every later index)
+    tg = np.geomspace(1e-3, p.T * 0.999, 1500)
+
+    def local(D):
+        k = np.array([np.searchsorted(np.cumsum(d), tg, side='right') for d in D])
+        return np.take_along_axis(D, np.minimum(k, p.N - 1), 1)
+
+    for D, col, lab in ((Do, COL_OPT, 'best known optimum'), (Dn, COL_NETPLAN, 'network')):
+        L = local(D)
+        ax[1].fill_between(
+            tg, np.quantile(L, 0.1, 0), np.quantile(L, 0.9, 0), color=col, alpha=0.2, lw=0
+        )
+        ax[1].plot(tg, np.median(L, 0), color=col, lw=1.2, label=lab)
+    pw = os.path.join(OUT, 'phases_why.json')  # from benchmarks/final_phases_why.py, if run
+    if os.path.exists(pw):
+        with open(pw) as fh:
+            ax[1].axvline(json.load(fh)['t99_opt']['median'], color='#888888', ls=':', lw=0.8)
+    ax[1].set_xscale('log')
+    ax[1].set_yscale('log')
+    ax[1].set_xlabel('time t [s]')
+    ax[1].set_ylabel('length of the phase at t [s]')
+    ax[1].legend(fontsize=6.5, frameon=False, loc='upper left')
     # applied phase lengths in closed loop
     bins = np.logspace(np.log10(0.009), np.log10(1.05), 40)
     for c in COL:

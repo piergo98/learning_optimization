@@ -1354,3 +1354,140 @@ open loop 5-8 (max 0.29). Rule and alone: cost within 0.31 % on every run, same 
 - Batch jobs used ~8 cores each (NumPy/SciPy threads; torch.set_num_threads does not limit them): 4x slower with 3
   in parallel. Now launched with OMP/OPENBLAS/MKL_NUM_THREADS=1 (CLAUDE.md). Published timings were pinned with
   taskset, unaffected.
+
+## 2026-12-09 — Cart-pole: proposed plan and setup (NOT started; awaiting the user's decisions)
+
+The user asked for the plan first, then put the cart-pole on hold (questions on the report come first). Nothing
+implemented. Probes (scratchpad scripts, not kept; numbers below):
+- **Model:** Paper Eq. 49 (M = 1, m = 0.1, l = 0.5): A = [[0,1,0,0],[0,0,-0.981,0],[0,0,0,1],[0,0,21.582,0]],
+  B = [0,1,0,-2]'; Q = diag(1, 0.1, 100, 0.1), R = 0.01, |F| <= 10, T = 5 s, N = 40, delta_min = 10 ms.
+  Unstable pole 4.646 rad/s (doubling time 0.15 s). Paper reference x0 = [-5,0,0,0]: lower bound
+  1/2 x0'P_inf x0 = 20.18 vs Paper J* = 20.535 (Paper uses another terminal cost): consistent.
+- **Terminal ingredients (design_sampled_terminal), cap on the phase length:** feasible for 0.5 s (= T/10) but
+  trace E = 567 vs trace P_inf = 18.8 (terminal cost dominates); 0.25 s: trace 48.8, E - P_inf min eig 1.5e-4,
+  K = [0.86, 1.61, 25.05, 5.2]; 0.2 s: trace 35.9. Fine-grid check max eig <= -1e-6 in all cases (grid check,
+  not yet certified on the continuum). Proposal: cap 0.25 s (our choice, not the Paper's T/10).
+- **Single shooting is numerically broken:** condensed Hessian of the uniform-grid input problem has condition
+  number 3e13 (T = 3 s), 1e18 (4 s), 4e21 (5 s); at T = 5 s the box-constrained solve returns cost 76.96 (lower bound
+  20.18: wrong). Affects solver, state rows, projection layer and training gradients alike.
+- **Fix (proposed): pre-stabilized parametrization** u_i = K x_i + v_i (K = sampled terminal gain, x_i = state at
+  the start of phase i); the network outputs v. Same plans (bijection for fixed durations), still piecewise
+  constant; condition number 26 (T = 5 s), unconstrained uniform-grid cost 20.47. Pannocchia = special case K = 0
+  (test: reproduce it exactly). Terminal phase of the shifted plan = "v = 0". Input limit becomes linear rows in v.
+  Cost and gradient to be computed in closed-loop form (not by chaining dJ/du, which has entries ~1e10).
+- **To fix by measurement:** track limit |p| <= L (binding on 20-40 % of starting states, as for Pannocchia), angle
+  limit ~0.35 rad (linearization credible), start box ~ p +-5, pdot +-2, theta +-0.2, thetadot +-1 intersected with
+  the valid-start set; Paper x0 as a test state; one plan within the 10 ms budget (rows roughly double).
+- **Steps:** 0 code (builder, feedback form everywhere, tests; terminal certificates; limits/box), 1 solver
+  baseline (check Paper case), 2 data + training (short measured run first), 3 validation as for Pannocchia
+  (open loop vs best known optimum, closed loop 4 controllers, ~50 000-state statistical run of the network alone,
+  perturbed plant; optional nonlinear cart-pole plant as robustness only), 4 report section.
+- **Decisions asked of the user:** (1) cap 0.25 s; (2) network outputs v (corrections to the terminal feedback);
+  (3) track + angle limits, values by measurement; (4) keep the Paper's weights, input limit, T = 5 s.
+- Also pending: reword the index-matched "2.9 s switching-time difference" in report Sec. phases (comparison by
+  phase index exaggerates; phase length vs time: network ~1.7x longer in the first second, ~0.6x after 3 s).
+
+## 2026-12-09 — Future development (user: "note it"): terminal gain depending on the phase length, K(δ)
+
+Not implemented; recorded as a possible future development at the user's request.
+- **Idea:** Assumption 3(a) asks one gain K and one E for every holding time in [δmin, δmax]. The phase appended
+  by the shift (eq. shift) has a KNOWN length δ0 (the applied first phase), so the terminal law may be
+  u = K(δ0) x with a common E: condition (a) per δ with its own K(δ), (b) per δ with K(δ). Lemma 4 still holds
+  (invariance of X_f and the cost decrease come from the common E). Network-alone switch to the terminal law
+  would hold u = K(δ)x with the δ used.
+- **Why:** less conservative. For unstable systems one K for all lengths forces a small δmax (cart-pole probe:
+  δmax 0.5 s gives trace E 30x trace P_inf; 0.25 s gives 2.6x). K(δ) could allow longer phases and/or smaller E.
+- **Computation:** common Y = E^-1, one W(δ) = K(δ)Y per grid point in the LMI (13): still convex. Cost: the
+  certificate on the continuum of δ needs K(δ) between grid points (e.g. interpolation of W(δ), or the
+  sampled-data LQR gain K_d(δ) with its own continuity bound); the level α must hold for every δ with K(δ).
+- Related observations from the same discussion (not yet in the report; offered to the user): (i) E ⪰ P_inf
+  (Assumption 3(c)) follows from 3(a) — sum (a) over infinitely many terminal phases: ½x'Ex ≥ cost of that
+  input ≥ ½x'P_inf x; (ii) existence of terminal ingredients: always for A Hurwitz (K = 0, Lyapunov E, exact
+  for every δ); for (A, B) stabilizable, for δmax small enough (expand D(δ) = δ[(A+BK)'E + E(A+BK) + Q + K'RK]
+  + O(δ²) with K the continuous-time LQR gain and E making the bracket −ε(Q + K'RK)).
+
+## 2026-12-09 — Report revision for readability, and re-check of the theory (user request)
+
+User request: introductions ("cappelli") to the sections, a short high-level introduction before the theory (what
+we want and why), brief comments on how good the assumptions are, a re-check of all the theory (revise, split or
+demote results where needed), and a look at the experimental part. Done in `report.tex` (compiles, no overfull
+lines, no undefined references):
+- **Introductions:** every section opens with "What this section does". **New section** "The guarantees: what is
+  proved, and why" before the theory: goals G1 safety at every instant, G2 exponential stability, G3 cost
+  (measured only); why the network itself is not certified (dropped Lipschitz/grid approach); the three results;
+  a table of the assumptions with status and how restrictive each is.
+- **Assumptions commented** where used: (A1)-(A3) (only "exact model, no noise, no delay" is an idealization);
+  terminal ingredients (new Proposition "Existence of terminal ingredients": A Hurwitz -> K = 0 and the Lyapunov
+  E satisfy (12) with equality for every δ; (A, B) stabilizable -> holds for δ up to some δ̄ via D(δ) = δD'(0) +
+  O(δ²); level α small -> inclusions); Assumption 3 ("How restrictive"); self-consistency ρ(𝒦)τ²/8 < 1
+  (ρ(𝒦) = 21 with x2 the only limited coordinate: 0.026 at n_c = 10, 0.66 at n_c = 2, 2.6 at n_c = 1, so
+  n_c >= 2 suffices); starting region X0(W̄).
+  Cart-pole numbers quoted there (probe, not certified): the first-order construction of the proposition works
+  only up to δ ≈ 5-40 ms (continuous-time LQR gain, ε in [0.01, 1]); the LMI design is feasible up to 0.5 s but
+  with trace E ≈ 30 x trace P_inf (2.6 x at 0.25 s).
+- **Theory changes:**
+  - The informal "Theorem 1" is now a box "The guarantee, informally" (not a theorem); `thm:full` is the
+    precise statement. Theorem numbers shift: acceptance rule = Theorem 1, network alone = Theorem 2.
+  - Assumption 3(c) E ⪰ P_inf removed: it follows from 3(a) (new Lemma `lem:EP`, via the integrated Riccati
+    inequality (riccint) applied to the terminal-law input over infinitely many phases). Still checked: 0.084.
+  - Network alone: old Theorem 3 split into Definition (good state), Proposition `prop:goodtraj` (a finite check
+    certifies the whole trajectory, old part (i)) and Theorem `thm:alone` (old part (ii)) with ε(f, n, β) defined
+    by the binomial equation (eq:cp), a proof of the Clopper-Pearson bound, a worked example, and a remark that
+    the statistics is standard (Clopper-Pearson; Hertneck 2018 uses Hoeffding) and what is specific. The table
+    values were recomputed independently with scipy (beta quantiles): all match.
+  - Hypothesis α <= 2W̄ made explicit (used after the switch to the terminal law; 4.19 <= 50 here).
+  - Rule 4 and the informal box reworded (decrease written W_{k+1} <= W_k - ½c‖x_k‖²; why rule 4 is needed).
+  - Notation clashes removed: Schur complement S(δ) -> Σ(δ) (vs valid set S(x0, δ)); blocks M, Λ of T̃ -> L_xu,
+    L_u (vs curvature M); W = KY in the LMI -> Z (vs cost W_k); compact set 𝒦 of Lemma "uniform interior point" ->
+    𝒞 (vs 𝒦 = |A²|); interval [a, b] of Lemma "between check points" -> [t_a, t_b] (vs raw outputs a, b); decrease
+    factor a -> ζ (vs raw inputs a_k).
+  - Section 7: "interior point" defined as a Slater point (every constraint strict; equivalent here except for
+    the row at x0, which must hold strictly); the domain paragraph now says why the sets X^{s0} exhaust the
+    interior of X0 (joint convexity in (u, x) for fixed durations, strict at (0, 0)).
+- **Experimental part:** numbers re-checked against `final_eval/summary.json`, `extra.json`,
+  `step5_stat/summary.json` (all consistent). Sec. "The phases" rewritten: the index-matched "2.9 s
+  switching-time difference" is now presented as an artefact of comparing by index; the comparison at the same
+  time and four flatness tests come from the new script `benchmarks/final_phases_why.py` (results
+  `final_eval/phases_why.json`, 2 min 44 s, 1.0 GB peak): network/optimum phase length 1.66 (first second),
+  0.75 (1-3 s), 0.62 (after 3 s, ~last 1 % of the cost; 99 % of the optimal cost is paid by 2.85 s in the median);
+  state trajectories within 1.0 % of ‖x0‖ (median; 3.0 % max); optimum's durations after 1 s set equal (best
+  inputs) +0.025 % (max 0.11 %); network durations with best inputs 0.15 % vs 0.18 %; along the segment between
+  the two duration vectors the cost decreases monotonically in the median, 11/100 states have an interior bump
+  (<= 0.29 %); SLSQP started at the network plan (first 20 states) ends within 0.03 % (median; max 0.29 %) of the
+  best known optimum but at the optimum's schedule on only 6/20. Not used in the report: the optimum's phase
+  length vs the slope of its own input (rank correlation -0.98) — partly circular, since the slope is computed
+  from the same durations. Figure `phases.png`, middle panel: now phase length vs time (`final_extra.py`;
+  `extra.json` regenerated and unchanged, checked). Timing row label clarified (median over runs of the mean;
+  max over all instants). Summary box updated; open issues: cart-pole probe findings, K(δ) item.
+- **Independent review of the theory** (a separate agent, given only the tex, on the snapshot taken before these
+  edits; it redid the algebra and recomputed the constants: X = (5.83, 18.88, 12.05), M2 = 264.15,
+  spr(𝒦)τ²/8 = 0.02625, c = 0.009746, c2 = 10.39, ρ = 0.999531, ρ(ζ=0.5) = 0.999766, λmin(E - P_inf) = 0.0843,
+  all 18 Clopper-Pearson entries). Verdict: Theorem "acceptance rule", the per-trajectory part of "network
+  alone" and all lemmas hold as proved. Found, and fixed in the report:
+  - *Error:* Section 7 said "S has an interior point iff max σ > 0"; false when the row at x0 (independent of u)
+    is active. The hypothesis is now "a strictly valid input" (Slater point) everywhere.
+  - *Error:* the Section 5 statement of the approximation proposition lacked u*(0) = 0 (every network with the
+    layer has zero input at the origin); added there and in the summary. Tietze replaced by the isolated-point
+    argument.
+  - *Gap (statistics):* the runs decide "good" with tolerances (decrease ratio >= ζ(1 - 1e-9); cap W <=
+    ½x'Ex(1 + 1e-9) + 1e-15; checked in `benchmarks/step5_stat.py` l. 103, 158), i.e. leniently, so the bound
+    was on the lenient event, not on the exact one as stated. Fixed by putting the tolerances θ = 1e-9,
+    θ0 = 1e-15 in the definition of a good state; the per-trajectory proposition holds with
+    ρ_ζ = 1 - (1-θ)ζc/(2c2'), c2' = λmax(E) max(½(1+θ) + θ0/α_s, W̄/α) = c2 here (ρ_ζ changes by < 1e-12).
+  - *Gaps (unstated hypotheses):* α_s <= 2W̄ (used after the switch); coordinates without rows need x̄_k >= X_k
+    (±100 >= 5.8, 12.1); margins below the limits, M τmax²/8 < x̄ (0.33 < 3.5; zero input valid at the origin).
+    All stated now. Lemma "cost bounds the state" now notes that only A'P + PA + Q - PBR⁻¹B'P ⪰ 0 and E ⪰ P are
+    needed: the computed P_inf has Riccati residual 6.8e-15 (λmin(Q) = 1), so P = (1 - 1e-14)P_inf is exact.
+  - *Clarity:* "limits by construction" now says rows at check points by construction, limits at every instant
+    for plans of bounded cost; "no continuous map approximates it, with or without the layer" restricted to the
+    durations (continuous where the guard is inactive); ρ ∈ [0, 1) with c <= λmin(E) from (a); the first plan at
+    k = 0 in the Sec. 3 scheme; the starting regions told apart (X0 of Sec. 5, X0(W̄), X_δ̄ in Sec. 7); symbols:
+    𝒳 -> 𝒟 for the compact set of Sec. 7, 𝒰 -> 𝒰^N for the plan box, spectral radius ρ(𝒦) -> spr(𝒦), sup S_j ->
+    χ_j, m_j written out, y = off + Qu -> x_N, Ψ = Φ_K noted, elastic penalty symbol removed, curvature constants
+    defined before "valid" (was a forward reference); gradient through the layer: affine only where the active
+    set is locally constant and the ellipsoid inactive; statistical sample: seeds never used before, and the
+    network, W̄, α_s, time limit and factor list fixed before drawing (checked in this log, 2026-12-08 entry);
+    corollary renamed "Within ε of ..."; Hausdorff bound needs ω < s/2; Remark "inter-sample" now uses the
+    first/last-exit argument.
+  - Not changed: τ is both a node time (Secs 1-2, always indexed) and the sub-interval length (Secs 5-6); S_j
+    (cost recursion, the Paper's notation) vs S(x0, δ) (valid set).
