@@ -106,6 +106,8 @@ The CPU (i9-13900HX) is hybrid: cores 0–15 are performance cores, 16–31 effi
 lands on either, and a plan takes ~5 ms on a performance core but ~15 ms on an efficiency core (measured
 2026-12-07, same code). **Pin every timing run to a performance core** (`taskset -c 2 ...`; parallel jobs on
 different physical cores 2, 4, 6, ...) and run clean timings with nothing else running.
+`torch.set_num_threads(1)` does not limit NumPy/SciPy: unpinned batch jobs used ~8 cores each (2026-12-09, three
+jobs gave load 20). Launch parallel batch jobs with `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1`.
 
 ## Gotchas
 

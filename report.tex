@@ -62,7 +62,7 @@
 \item \emph{Deterministic guarantee} (\Cref{sec:proof}, \Cref{thm:full}): with the acceptance rule, for \emph{any} candidate plan (network or other), every applied plan is valid, the limits hold at every instant and the closed loop is exponentially stable. The problem's ingredients are certified for every phase length.
 \item \emph{What a network can do} (\Cref{sec:approxproof}): on any compact set of starting states where the valid sets have an interior point (this excludes the edge of the starting region), a network with the layer can be uniformly close to any continuous valid control law; in particular, up to $\varepsilon$, never worse than the optimal inputs on the uniform grid. Validity holds everywhere, for every network.
 \item \emph{The network alone} (\Cref{sec:alone}, \Cref{thm:alone}): every plan is valid whatever the weights; stability holds on every trajectory that passes a check, and the share of starting states that fail it is bounded statistically. On Pannocchia's system: no failure in 15\,000 runs with decrease factor $0.5$, so at most $0.104\,\%$ of the starting states fail, with confidence $1-10^{-6}$ (\Cref{sec:statval}).
-\item \emph{Validation} (\Cref{sec:validation}) on Pannocchia's system with $|x_2|\le3.5$, final configuration, 60 starting states in closed loop: fixed sampling costs $4.8\,\%$ more than the online solver with optimized sampling (median; up to $29\,\%$); the network, with or without the acceptance rule, is $1.4\,\%$ cheaper than that (local) solver in the median and at most $0.003\,\%$ more expensive, with $4.4$--$5.5$\,ms per step (never above $8.1$\,ms) against $0.15$--$8.7$\,s for the solver; all limits and decrease conditions held.
+\item \emph{Validation} (\Cref{sec:validation}) on Pannocchia's system with $|x_2|\le3.5$, final configuration, 60 starting states in closed loop: fixed sampling costs $4.8\,\%$ more than the online solver with optimized sampling (median; up to $29\,\%$); the network, with or without the acceptance rule, is $1.4\,\%$ cheaper than that (local) solver in the median and at most $0.003\,\%$ more expensive, with $4.4$--$5.5$\,ms per step (never above $8.1$\,ms) against $0.15$--$8.7$\,s for the solver; all limits and decrease conditions held. Its realized closed-loop cost is $0.05\,\%$ above the best known open-loop optimum in the median (at most $0.18\,\%$), and $0.10\,\%$ above a rigorous lower bound valid for every controller; its schedule differs markedly from the optimum's at almost the same cost (\Cref{sec:clopt,sec:phases}). On a perturbed plant (\Cref{sec:robust}) feedback absorbs model errors in cost, measurement noise costs more than for fixed sampling, and the state limit is exceeded in 5--8 of 60 runs by up to $0.36$: the guarantees are nominal.
 \end{enumerate}
 \textbf{Dropped} (\Cref{sec:dropped}): the Lipschitz-bounded (sandwich) network and the finite-grid certificate of an earlier version (required grid too fine by 7--8 orders of magnitude, grid exponential in the state dimension; the bound also gave no robustness). \textbf{Correction:} the input gradient in~\cite[Thm.~2]{gori2026} holds only for diagonal $R$ (\Cref{rem:Rkk}).
 \end{tcolorbox}
@@ -436,7 +436,7 @@ It is a statement about the distribution $\mathbb P$ (here uniform on the box $\
 %=====================================================================
 \section{Validation on Pannocchia's system}\label{sec:validation}
 %=====================================================================
-\paragraph{Final configuration.} Setting of \Cref{sec:state}: $|u|\le10$, $|x_2|\le3.5$, $N=40$, $T=10$, $\dmin=10$\,ms. Network \texttt{s5\_proj\_rev01} (plain MLP, projection layer, trained on the rows of \Cref{sec:state}), evaluated with the rigorous rows of \Cref{sec:proof} ($\bar W=25$, $M=264$, $n_c=10$, $\alpha=4.19$) and the duration guard anchored at the shifted durations. Every number in \Cref{sec:cl4,sec:ol,sec:statval} uses this configuration; \Cref{sec:history} collects earlier evaluations that motivated it. Everything in this section is sampled; the certificates are in \Cref{sec:proof}. Timings: one thread pinned to a performance core of the (hybrid) processor, nothing else running, Python prototype.
+\paragraph{Final configuration.} Setting of \Cref{sec:state}: $|u|\le10$, $|x_2|\le3.5$, $N=40$, $T=10$, $\dmin=10$\,ms. Network \texttt{s5\_proj\_rev01} (plain MLP, projection layer, trained on the rows of \Cref{sec:state}), evaluated with the rigorous rows of \Cref{sec:proof} ($\bar W=25$, $M=264$, $n_c=10$, $\alpha=4.19$) and the duration guard anchored at the shifted durations. Every number in \Cref{sec:cl4,sec:ol,sec:clopt,sec:phases,sec:statval,sec:robust} uses this configuration; \Cref{sec:history} collects earlier evaluations that motivated it. Everything in this section is sampled; the certificates are in \Cref{sec:proof}. Timings: one thread pinned to a performance core of the (hybrid) processor, nothing else running, Python prototype.
 
 \subsection{Closed loop: four controllers}\label{sec:cl4}
 From the first 60 test states (all in $\mathcal X_0(25)$; largest uniform-grid cost $12.2$), over $10$\,s. Script: \texttt{benchmarks/final\_eval.py}; numbers: \texttt{benchmarks/results/final\_eval/summary.json}. Controllers:
@@ -469,7 +469,7 @@ instants above $\dmin=10$\,ms & 100\,\% & -- & 0 & 0\\
 \item \textbf{Optimizing the sampling pays off.} Fixed sampling costs $4.8\,\%$ more than the online solver in the median and up to $29\,\%$ more, largest on the states where the limit is active: with fixed $0.25$\,s phases the input cannot follow the limit closely (\Cref{fig:cl4}, left).
 \item \textbf{The network is as good as the online solver, and fast enough for $\dmin$.} Both network controllers are cheaper than the solver on 57--58 of the 60 states (median $-1.4\,\%$; the solver is a local method and stops at local minima), and at most $0.003\,\%$ more expensive on the others. A step takes $4.4$--$5.5$\,ms on average and never more than $8.1$\,ms, against $0.15$\,s (median), $0.92$\,s (mean) and up to $8.7$\,s for the solver, which is above $\dmin$ at every instant and so cannot be used online at this sampling rate.
 \item \textbf{Guarantees, checked.} With the acceptance rule: every applied plan passed the independent check, $\max|x_2|=3.49978$, the decrease $W_{k+1}\le W_k-\ell_k$ held at every one of the $20\,050$ steps (largest violation $1.8\cdot10^{-13}$, rounding), the network plan was accepted at $98\,\%$ of the steps in the median run ($75\,\%$ in the worst), the first plan in all 60 runs (it is $5.6\,\%$ cheaper than the uniform-grid plan in the median), the terminal plan of rule~4 was never needed, the guard never moved. Network alone: every plan valid, and the smallest decrease ratio over the 60 runs is $0.993$ (so these runs are good with $a=0.95$; compare \Cref{sec:statval}). The first step of the acceptance-rule scheme also solves the uniform-grid program (needed by \Cref{thm:full} at $k=0$); with it the first step takes up to $85$\,ms, and it is excluded from the times above.
-\item \textbf{Behaviour.} The networks replan mostly every $20$--$40$\,ms (shortest $10$\,ms: the first phase of their plans is short), the solver mostly every $50$--$400$\,ms (shortest $20$\,ms) (\Cref{fig:cl4}, bottom). Short first phases are allowed (the budget is $\dmin$); the best known optimum also starts with short phases ($0.017$--$0.047$\,s, \Cref{sec:history}). The network alone and the network with the rule give the same trajectories until the rule rejects a plan.
+\item \textbf{Behaviour.} The networks replan mostly every $20$--$40$\,ms (the shortest phase applied by the network alone is $21$\,ms; the shortest applied phase, $10.4$\,ms, is the second phase of a shifted plan applied by the rule, \Cref{sec:phases}), the solver mostly every $50$--$400$\,ms (shortest $20$\,ms) (\Cref{fig:cl4}, bottom). Short first phases are allowed (the budget is $\dmin$); the best known optimum also starts with short phases ($0.017$--$0.047$\,s, \Cref{sec:history}). The network alone and the network with the rule give the same trajectories until the rule rejects a plan.
 \end{itemize}
 
 \begin{figure}[ht]\centering
@@ -488,6 +488,74 @@ First plan of the network (after the layer) at the starting state, no replanning
 \item \textbf{Against the optimal inputs on the uniform grid} (the exact optimum of the convex program, the terminal box never active): the network is cheaper on every state, median $-4.8\,\%$ (test), $-6.4\,\%$ (edge), $-4.6\,\%$ (the $15\,000$ states), smallest gain $0.002\,\%$. This is what \Cref{cor:uniform} says a network can do up to $\varepsilon$; the trained one does it with margin on every sampled state.
 \item \textbf{Against the best known optimum} (first 100 test states; \texttt{benchmarks/step5\_optimum.py --cost-level 25}, numbers in \texttt{benchmarks/results/final\_eval/optimum/summary.json}). SLSQP with the final rows, started from the uniform-grid plan, the network plan, 4 random duration vectors (input from the convex program on them; starts with no valid input skipped) and the best plan of an earlier multi-start; the cheapest valid result is the best known optimum, \emph{not} certified global. The network is $0.18\,\%$ above it in the median, $0.36\,\%$ at the 90th percentile, $0.60\,\%$ at worst, within $1\,\%$ on all 100 states. The solver started from the uniform grid (the natural online choice) is $1.66\,\%$ above in the median and up to $6.3\,\%$, within $1\,\%$ on only $39$ states. With the final rows the reference changed by at most $0.003\,\%$ with respect to the earlier one (rows of \Cref{sec:state}); on 5 of the 100 states the best result came from the start at the network plan.
 \end{itemize}
+
+\subsection{Closed loop against the open-loop optimum, and a rigorous lower bound}\label{sec:clopt}
+The closed loop runs over $[0,10]$\,s and its realized cost (stage costs plus $\tfrac12x(10)^\top Ex(10)$) is the cost of the open-loop problem from the same $x_0$, with the same horizon and terminal weight; it can therefore be compared directly with the best known optimum $J^*(x_0)$ of \Cref{sec:ol}. The closed loop is not restricted to 40 phases (it applies about 300), so it can be cheaper than $J^*$. Neither number is certified to be the global optimum, but a rigorous lower bound is available. \Cref{lem:costbound} at $t=0$ gives it: its proof uses only $E\succeq P_\infty$ (certified, \Cref{sec:proof}) and the Riccati equation along an arbitrary input signal, so for \emph{every} input on $[0,T]$ (any sampling, any number of phases, with or without the limits, open or closed loop) the cost is at least $\tfrac12x_0^\top P_\infty x_0$.
+So the global optimum of the 40-phase problem, and the realized cost of \emph{every} controller in \Cref{sec:cl4}, lie above $\tfrac12x_0^\top P_\infty x_0$. Script: \texttt{benchmarks/final\_extra.py}; numbers: \texttt{extra.json} in \texttt{benchmarks/results/final\_eval}; same 60 states and runs as \Cref{sec:cl4}.
+\begin{center}\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+ & vs best known optimum $J^*$ & above the lower bound & cheaper than $J^*$\\
+ & median [min, max] & median / 90th pct / max & \\
+\midrule
+best known optimum (open loop) & -- & $0.047$ / $0.69$ / $5.9\,\%$ & --\\
+network first plan (open loop) & $+0.18\,\%$ [$+0.01$, $+0.60$]$^{a}$ & $0.22$ / $1.0$ / $6.3\,\%$ & --\\
+\midrule
+online solver, closed loop & $+1.48\,\%$ [$-0.002$, $+6.3$] & $1.7$ / $4.2$ / $7.9\,\%$ & 1 / 60\\
+fixed sampling, closed loop & $+6.1\,\%$ [$+0.3$, $+31.7$] & $6.2$ / $16.4$ / $35.0\,\%$ & 0 / 60\\
+network + rule, closed loop & $+0.052\,\%$ [$-0.010$, $+0.18$] & $0.10$ / $0.79$ / $6.0\,\%$ & 5 / 60\\
+network alone, closed loop & $+0.055\,\%$ [$-0.008$, $+0.17$] & $0.11$ / $0.79$ / $6.0\,\%$ & 3 / 60\\
+\bottomrule
+\end{tabular}}
+\end{center}
+{\small $^{a}$ over the 100 states of \Cref{sec:ol}.}
+
+\paragraph{Findings.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{The best known optimum is certified close to the global one on most states.} It is within $0.047\,\%$ of the lower bound in the median, so the global optimum cannot be more than $0.047\,\%$ cheaper on half of the states. The bound ignores the limits, so it is loose where they are active: median gap $0.044\,\%$ (at most $0.80\,\%$) on the 51 states where $\max|x_2|<3.45$ in the solver's closed loop, $2.4\,\%$ on the 9 where the limit is nearly active. There the ``not certified global'' caveat of \Cref{sec:ol} still applies.
+\item \textbf{The network in closed loop is practically at the optimum.} Its realized cost is $0.05\,\%$ above $J^*$ in the median and at most $0.18\,\%$, closer than its own first plan ($+0.18\,\%$, up to $+0.60\,\%$): replanning every $\approx30$\,ms corrects the small errors of each plan, and the realized cost is below the first plan's cost $W_0$ on every state (median $-0.12\,\%$), as expected from the decrease condition. On 5 states it is cheaper than $J^*$, which is possible because it uses many more than 40 phases. With the rigorous bound: at most $0.10\,\%$ above the global optimum on half of the states, at most $0.79\,\%$ on 90\,\% of them.
+\item \textbf{The online solver and fixed sampling are further away}: $1.5\,\%$ and $6.1\,\%$ above $J^*$ in the median. The solver (local, warm-started from the shifted plan) stays near the local minimum it starts in; fixed sampling cannot shorten its phases.
+\end{itemize}
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/final_eval/plots/cl_vs_opt_cost.png}
+\caption{60 test states: cost above the rigorous lower bound $\tfrac12x_0^\top P_\infty x_0$ (\Cref{lem:costbound} at $t=0$; symmetric-log scale, linear below $0.1\,\%$). Left: open-loop plans (best known optimum, first plan of the network). Right: realized closed-loop cost over 10\,s.}\label{fig:clopt}
+\end{figure}
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/final_eval/plots/cl_vs_opt.png}
+\caption{Two states where the limit is active, first 2\,s: best known open-loop optimum, the network's first plan (open loop), and the closed loops of the network with the rule and of the online solver. Bottom: length of each phase (open-loop plans: one marker per planned phase; closed loops: one dot per applied phase). The state trajectories coincide to plotting accuracy; the schedules do not.}\label{fig:clopt2}
+\end{figure}
+
+\subsection{The phases: durations chosen by the network and by the optimum}\label{sec:phases}
+First plans on the 100 states of \Cref{sec:ol}, and applied phases in the closed loops of \Cref{sec:cl4} (\texttt{extra.json}, key \texttt{phases}).
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+ (median over states, [min, max] where given) & best known optimum & network (first plan)\\
+\midrule
+first phase & $15$\,ms [$10$, $70$] & $30$\,ms [$22$, $68$]\\
+end of the 10th / 20th phase & $0.18$\,s / $0.62$\,s & $0.59$\,s / $2.2$\,s\\
+phases shorter than $0.1$\,s & 22.5 & 12\\
+phases at $\dmin=10$\,ms (max) & 0 (5) & 0 (0)\\
+phases at the cap $T/10=1$\,s (max) & 3 (4) & 0 (1)\\
+largest difference of a switching time & \multicolumn{2}{c}{$2.9$\,s [--, $4.3$]}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{Both schedules are strongly non-uniform}: short phases at the start, where the state and the input change fast, and long ones at the end (\Cref{fig:phases}, left, and \Cref{fig:phaseex}). This is the gain over fixed sampling in \Cref{sec:clopt}.
+\item \textbf{The network does not reproduce the optimal schedule.} The optimum concentrates about half of its phases in the first $0.6$\,s and uses its last phases at the cap; the network spreads its phases more evenly, so its switching times are later (\Cref{fig:phases}, middle), by up to $2.9$\,s in the median state. Its median durations resemble those of the solver started from the uniform grid (a local optimum), yet its cost is about 9 times closer to the optimum ($+0.18\,\%$ against $+1.66\,\%$ in the median, \Cref{sec:ol}). So, on this problem, quite different schedules have almost the same cost, which is also why a local solver stops at many different points. The network's inputs are adapted to its own schedule (\Cref{fig:phaseex}).
+\item \textbf{In closed loop only the first phase is applied}, so the replanning interval is the network's first phase: $31$\,ms in the median ($29$--$31.5$\,ms between the 10th and 90th percentile, shortest $10.4$\,ms), over the whole run, also near the origin. This is consistent with the optimum: where the limits are inactive the cost is homogeneous of degree 2 in $(x_0,u)$, so the optimal durations depend only on the direction of the state, not on its size, and the optimum also starts with a short phase near the origin. The online solver replans every $0.12$\,s in the median ($0.05$--$0.44$\,s); fixed sampling every $0.25$\,s; the network alone applies $0.25$\,s phases of $u=Kx$ after the switch (\Cref{fig:phases}, right).
+\item \textbf{An alternation caused by the rule.} With the acceptance rule, 973 of the $20\,050$ applied phases (in 45 of the 60 runs) are shorter than $20$\,ms; the network alone applies none. Replaying one run shows the mechanism: near the origin the network plans $(29.6, 13.5, 14.4,\dots)$\,ms; at every other step its new plan is slightly more expensive than the shifted previous plan, so the rule applies the shifted plan, whose first phase is the network's previous \emph{second} phase ($13.5$\,ms); at the next step the network is accepted again. This is harmless for the guarantee and for the cost, but it shows that consecutive network plans are not consistent with each other (the second phase is about half the first, and is never applied unless the rule rejects). It is the same effect as the decrease ratios slightly below 1 of \Cref{sec:statval}.
+\end{itemize}
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/final_eval/plots/phases.png}
+\caption{Left: duration of phase $i$, median over 100 states (bands: 10th--90th percentile) for the best known optimum and the network's first plan; also the median of the solver started from the uniform grid, the uniform grid, and the bounds $\dmin$, $T/10$ (dashed). Middle: switching times of the network against those of the optimum (all 39 per state, 100 states). Right: lengths of the phases applied in closed loop (60 runs of 10\,s; per run).}\label{fig:phases}
+\end{figure}
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/final_eval/plots/phase_examples.png}
+\caption{Plans of the best known optimum (top) and of the network (bottom) for three states: one bar per phase, height $u_i$, width $\delta_i$ (time axis linear up to $0.5$\,s, logarithmic after). Left and middle: states of \Cref{fig:clopt2}, where the state limit $|x_2|\le3.5$ is active (on the left the input also reaches $|u|=10$); right: a state where no limit is active.}\label{fig:phaseex}
+\end{figure}
 
 
 \subsection{The network alone: statistical validation}\label{sec:statval}
@@ -518,8 +586,46 @@ $a$ & not good (of 15\,000) & $\varepsilon$, $\beta=10^{-3}$ & $\varepsilon$, $\
 \caption{Network alone, 15\,000 starting states. Left: smallest decrease ratio along each trajectory (log count; dashed: $a=0.95$; all are above $0.603>0.5$; ratios above $1.02$ in the last bin). Right: time to reach the switch set.}\label{fig:stat}
 \end{figure}
 
-\subsection{Robustness (not covered by the theorems)}
-Closed loop from 50 test states $\times$ 5\,s with measurement noise (standard deviation 1\,\% and 3\,\% of the box half-widths), input gain $-10\,\%$, and a plant 5\,\% faster; the controller plans with the nominal model at the measured state (\texttt{benchmarks/step5\_robust.py}). Runs exceeding $|x_2|=3.5$ out of 50, and the largest excess, for the network alone: noise 1\,\%: 5 runs, $0.12$; noise 3\,\%: 7, $0.36$; gain $-10\,\%$: 8, $0.20$; plant faster: 8, $0.09$. With the acceptance rule (all quantities evaluated at the measured state) the numbers are the same up to one run. Nominal runs: no violation. The guarantees are nominal and do fail under these perturbations; protecting against them would need tightened constraints in the plan (robust MPC), not a smoother policy (\Cref{sec:lipstudy}).
+\subsection{Perfect model against a perturbed plant (not covered by the theorems)}\label{sec:robust}
+The guarantees are nominal. Here the controllers plan with the nominal model while the simulated plant is perturbed, to see how cost and limits degrade. Same 60 test states and $10$\,s as \Cref{sec:cl4}. Script: \texttt{benchmarks/final\_robust.py}; numbers: \texttt{summary.json} in the folder\\ \texttt{benchmarks/results/final\_robust}. Perturbations: measurement noise (the controller sees $x+\sigma\,h\odot w$, $w\sim\mathcal N(0,I)$ new at every instant, $h$ the box half-widths, $\sigma=1\,\%$ and $3\,\%$); input gain $-10\,\%$ ($B_p=0.9B$); plant $5\,\%$ faster ($A_p=1.05A$); random parameters (every nonzero entry of $A$ and $B$ multiplied by $1+0.05\,w$, one draw per state); random parameters and $1\,\%$ noise together. Controllers: network + rule (every quantity evaluated at the measured state), network alone, fixed sampling, and the best known open-loop optimum of \Cref{sec:ol} applied \emph{without feedback} (computed at the exact $x_0$ on the nominal model; it uses no measurement, so it is run only with model errors). Cost: true stage costs plus $\tfrac12x(10)^\top Ex(10)$, the limit checked on the true trajectory (20 points per phase).
+
+\paragraph{How the cost is compared.} A perturbed plant can be cheaper or more expensive to control than the nominal one (the faster plant lowers the cost of every controller by about $3\,\%$), so the cost relative to the nominal run mixes the change of plant with the loss of the controller. We report instead the excess over the lower bound of the \emph{true} plant, $\tfrac12x_0^\top P_\infty(A_p,B_p)x_0$, which no controller can beat (\Cref{lem:costbound}) provided $E\succeq P_\infty(A_p,B_p)$. That holds for all perturbations except 6 of the 60 random-parameter plants ($\lambda_{\min}(E-P_\infty)$ down to $-0.098$); those 6 are left out of the cost columns of the random-parameter rows.
+\begin{center}\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+ & \multicolumn{3}{c}{cost above the true lower bound, median (90th pct)} & \multicolumn{3}{c}{runs exceeding $|x_2|=3.5$ (largest excess)} & no network plan$^{a}$\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+ & network + rule & fixed sampling & open loop & network + rule & fixed sampling & open loop & runs (steps)\\
+\midrule
+nominal & $0.10$ ($0.79$)\,\% & $6.2$ ($16.4$)\,\% & $0.05$ ($0.69$)\,\% & 0 & 0 & 0 & 0\\
+noise $1\,\%$ & $1.0$ ($2.9$)\,\% & $6.6$ ($16.0$)\,\% & -- & 5 ($0.12$) & 8 ($0.12$) & -- & 7 (19)\\
+noise $3\,\%$ & $5.8$ ($18.5$)\,\% & $11.4$ ($23.9$)\,\% & -- & 7 ($0.36$) & 8 ($0.38$) & -- & 10 (28)\\
+input gain $-10\,\%$ & $0.12$ ($0.62$)\,\% & $5.7$ ($14.4$)\,\% & $0.75$ ($1.34$)\,\% & 8 ($0.20$) & 12 ($0.22$) & 8 ($0.23$) & 8 (29)\\
+plant $5\,\%$ faster & $0.12$ ($0.71$)\,\% & $6.6$ ($15.7$)\,\% & $0.46$ ($0.82$)\,\% & 8 ($0.09$) & 14 ($0.19$) & 8 ($0.17$) & 8 (23)\\
+random parameters$^{b}$ & $0.14$ ($0.73$)\,\% & $6.8$ ($16.3$)\,\% & $0.46$ ($2.1$)\,\% & 5 ($0.26$) & 10 ($0.33$) & 5 ($0.29$) & 5 (17)\\
+random par.\ + noise $1\,\%^{b}$ & $1.0$ ($2.9$)\,\% & $7.0$ ($16.7$)\,\% & -- & 6 ($0.23$) & 9 ($0.36$) & -- & 7 (19)\\
+\bottomrule
+\end{tabular}}
+\end{center}
+{\small $^{a}$ network + rule; identical for the network alone. $^{b}$ cost columns over the 54 plants with $E\succeq P_\infty(A_p,B_p)$; limit columns over all 60.}
+
+\paragraph{Findings.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{Model errors: feedback keeps the cost near the best possible.} With the wrong input gain, a faster plant or random parameters, the network stays $0.12$--$0.14\,\%$ above the lower bound of the true plant in the median (against $0.10\,\%$ on the nominal plant), while the open-loop optimum applied without feedback degrades from $0.05\,\%$ to $0.46$--$0.75\,\%$. Fixed sampling stays about $6\,\%$ above, as on the nominal plant.
+\item \textbf{Measurement noise costs the network more than fixed sampling.} The extra cost is roughly the same on every state, $+0.17$ in the median at $3\,\%$ noise for the network and $+0.10$ for fixed sampling (absolute; the nominal costs range from $0.30$ to $9.9$); on cheap states this is a large relative increase (up to $+53\,\%$ on a state of nominal cost $0.30$). The network still ends cheaper than fixed sampling ($5.8\,\%$ against $11.4\,\%$ above the bound). A plausible reason, not tested: the network replans every $\approx30$\,ms and reacts to every new noisy measurement, fixed sampling every $0.25$\,s. Every run ends near the origin (final $\|x\|\le0.13$ with noise, $\le0.014$ without).
+\item \textbf{The limit is exceeded under every perturbation}, in 5--8 of the 60 runs for the networks, by at most $0.36$ (about $10\,\%$ of the limit $3.5$). Fixed sampling exceeds it more often (8--14 runs), the open-loop optimum as often as the network. The plans use the limit fully (\Cref{sec:cl4}) and the peak of $x_2$ comes early (within $0.3$\,s in \Cref{fig:robusttraj}), before feedback can correct much. Protecting the limit needs tightened constraints in the plan (robust MPC), not a different network.
+\item \textbf{What the controllers do when no valid plan exists.} From a measured state beyond the limit (with model errors, the true state has crossed it; with noise, possibly only the measurement) no plan is valid: the layer returns no plan and the shifted previous plan is applied, for the network alone too, so under perturbations it is not purely the network. This happened in 5--10 runs per perturbation (17--29 steps); at every such step the shifted plan was not valid at the measured state either. The network never returned a finite plan that failed the check.
+\item \textbf{Network alone and network + rule give the same results} (cost within $0.31\,\%$ on every run, the same runs exceed the limit). Two side observations. (i) With noise the network alone rarely reaches its switch set $x^\top Ex\le10^{-4}$ (24 of 60 runs at $1\,\%$, none at $3\,\%$): the level is below the noise floor, so a real implementation needs a switch level above the noise. (ii) The rule rejects the network at $5.7\,\%$ of the steps on the nominal plant (the alternation of \Cref{sec:phases}), at $0.6$--$1.2\,\%$ with the wrong gain or the faster plant, but at $26\,\%$ with random parameters (up to $76\,\%$ of the steps in one run); the cost is the same as without the rule to within $0.04\,\%$ in those runs, so the rejections choose between nearly equivalent plans. We have not traced why the random plants cause more rejections.
+\end{itemize}
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/final_robust/plots/robust_stats.png}
+\caption{Perturbed plant, 60 states. Top: realized cost above the lower bound of the true plant (bars: medians; symmetric-log scale, linear below $0.1\,\%$; random-parameter columns over the 54 plants where the bound is rigorous). The open-loop optimum is run only on the nominal plant and with model errors. Bottom: runs exceeding the limit $|x_2|=3.5$ and the largest excess.}\label{fig:robust}
+\end{figure}
+\begin{figure}[ht]\centering
+\includegraphics[width=\textwidth]{benchmarks/results/final_robust/plots/robust_traj.png}
+\caption{One state where the limit is active ($x_0=(0.78,-2.49,-5.98)$, as in \Cref{fig:clopt2} left), first 3\,s, true $x_2$ and applied input. Left: measurement noise (network + rule at $1\,\%$ and $3\,\%$, fixed sampling at $3\,\%$). Right: model error (network + rule and the open-loop optimum without feedback, with the input gain $-10\,\%$ and with random parameters).}\label{fig:robusttraj}
+\end{figure}
 
 \subsection{How the final configuration was chosen (earlier evaluations)}\label{sec:history}
 The evaluations below were made while the method was being developed, with the rows of \Cref{sec:state} ($M=347$, no cost level) unless stated, partly with the first projection network \texttt{s5\_proj} (before the fix of stuck durations below) and with timings not always pinned to a performance core. They explain the choices behind the final configuration; the numbers to quote are those of \Cref{sec:cl4,sec:ol,sec:statval}.

@@ -1292,3 +1292,65 @@ s5_proj_rev01, rows cost level 25, anchored guard; network runs pinned to core 2
   Incident: one random start had no valid input and qpOASES raised (part 50-99 crashed after 48 states, nothing
   saved); fixed by skipping such starts (try/except), part rerun as 50-75 and 75-100; random-start seed = absolute
   test index.
+
+## 2026-12-09 — Validation section extended (user request): closed loop vs open-loop optimum, phases, perturbed plant
+
+User (2026-12-09), before the cart-pole: add to the report (1) the closed-loop network against the open-loop global
+optimum, (2) the phases (durations) obtained, (3) perfect model vs a model with noise / uncertainties.
+
+**(1) Closed loop vs open-loop optimum** (`benchmarks/final_extra.py`, results/final_eval/extra.json; stored runs
+only). Rigorous lower bound for ANY controller on the same cost: 1/2 x0'P_inf x0, because E >= P_inf. This is the
+existing report lemma costbound at t = 0 (I first wrote it as a new lemma, then saw the duplicate and removed it). It turned out very tight: the best known optimum is
+0.047 % above it in the median (0.044 % median / 0.80 % max on the 51 states where the limit is not nearly active;
+2.4 % median on the 9 where it is, the bound ignores the limits). So "not certified global" is now quantified: on half
+of the states the global optimum is at most 0.047 % cheaper than the best known one. Realized closed-loop cost over
+10 s vs J* (60 states): network + rule +0.052 % median, max +0.18 %, cheaper than J* on 5/60 (it uses ~300 phases, not
+40); network alone +0.055 %; online solver +1.48 % (max +6.3 %); fixed sampling +6.1 % (max +31.7 %). The closed loop
+of the network is closer to J* than its own first plan (+0.18 %): replanning corrects it; realized < W0 on every
+state (median -0.12 %).
+
+**(2) Phases** (100 states, first plans). Both schedules strongly non-uniform (short first phases, long last ones),
+but the network does NOT reproduce the optimal schedule: optimum first phase 15 ms (10-70), 20 phases within 0.62 s,
+3 phases at the 1 s cap; network first phase 30 ms (22-68), 20 phases within 2.2 s, 0 at the cap; largest switching
+time difference 2.9 s in the median state. Costs still within 0.18 %: many schedules are nearly optimal (same
+reason the local solver stops at different points). Checked and NOT claimed: "late phases do not matter" (7 % of the
+optimal cost is incurred after 1 s, 2 % after 2 s). Closed loop: network replans every 31 ms (10th-90th pct 29-31.5 ms)
+all the way, also near the origin; consistent with the optimum because without active limits the cost is homogeneous
+of degree 2, so optimal durations depend only on the direction of x. Note: the `uniform_*` arrays in
+results/final_eval/optimum/*.npz are the SOLVER STARTED FROM the uniform grid, not the uniform grid.
+
+**(3) Perfect vs perturbed plant** (`benchmarks/final_robust.py`, results/final_robust/summary.json; 60 states x 10 s,
+1500 runs, all completed; controllers plan with the nominal model). Replaces the old robustness paragraph (step5_robust,
+50 states x 5 s, network alone without the switch). Perturbations: noise 1 %/3 % of box half-widths, input gain -10 %,
+A x 1.05, random 5 % on every nonzero entry of A, B (seed 1000+i), random + noise 1 %. Controllers: network + rule,
+network alone (switch at x'Ex <= 1e-4 as in final_eval), fixed sampling, open-loop optimum without feedback (model
+errors only). Cost measure: excess over the lower bound of the TRUE plant 1/2 x0'P_inf(Ap,Bp)x0 (cost vs own nominal
+mixes plant change and controller loss: the faster plant is ~3 % cheaper for everyone). Rigorous only if
+E >= P_inf(Ap,Bp): fails for 6/60 random plants (min eig down to -0.098), excluded from those cost numbers.
+Network + rule, median (p90) above the true bound: nominal 0.10 (0.79) %; noise 1 % 1.0 (2.9); noise 3 % 5.8 (18.5);
+gain 0.12 (0.62); faster 0.12 (0.71); random 0.14 (0.73); random+noise 1.0 (2.9). Open loop: 0.05 nominal -> 0.46-0.75 %
+with model errors (feedback absorbs model error in cost). Fixed sampling ~6-7 % throughout, 11.4 % at 3 % noise.
+Noise adds a roughly constant absolute cost: +0.17 (network) vs +0.10 (fixed sampling) median at 3 % (hence +53 % on a
+state of nominal cost 0.30). Limit exceeded: networks 5-8 runs of 60 (max 0.36), fixed sampling 8-14 (max 0.38),
+open loop 5-8 (max 0.29). Rule and alone: cost within 0.31 % on every run, same runs exceed the limit.
+
+**Oddities found and checked (user asked to look for strange behaviour, 2026-12-09):**
+- Alternation of the rule near the origin: 973 of 20 050 applied phases < 20 ms (45 runs) with the rule, none for the
+  network alone. Replay of run 7: network plans (29.6, 13.5, 14.4, ...) ms; every other step its new plan is slightly
+  costlier than the shifted one, the rule applies the shifted plan (first phase = network's previous 2nd phase,
+  13.5 ms), then accepts the network again. Harmless (guarantee, cost), but consecutive network plans are not
+  consistent with each other. Same effect as the decrease ratios slightly < 1. In report Sec. phases.
+- Report statement corrected: "shortest 10 ms: the first phase of their plans is short" was wrong; the 10.4 ms phase is
+  a shifted plan applied by the rule; the network alone never applies a phase < 21 ms.
+- Under perturbations the network sometimes returns NO plan (layer and guard fail): only at steps where the shifted plan
+  is also invalid at the measured state (state beyond the limit, or a measurement beyond it). Then the shifted plan is
+  applied, also by "network alone". 5-10 runs per perturbation, 17-29 steps. Never a finite plan failing the check.
+- With noise the network alone rarely reaches its switch level 1e-4 (24/60 runs at 1 %, 0/60 at 3 %): below the noise
+  floor; a real implementation needs a larger switch level.
+- Rule rejections: 5.7 % of steps nominal (alternation), 0.6-1.2 % with gain/faster plant, 26 % with random parameters
+  (up to 76 % in one run). Cost identical to network alone within 0.04 % in those runs. Cause NOT traced (open).
+- Checked, not bugs: network alone switching at 1.5 s on a perturbed plant (same state switches at 2.4 s nominally;
+  nominal switch times 1.42-9.83 s); qpOASES "QP infeasible" messages in logs (states with no valid plan).
+- Batch jobs used ~8 cores each (NumPy/SciPy threads; torch.set_num_threads does not limit them): 4x slower with 3
+  in parallel. Now launched with OMP/OPENBLAS/MKL_NUM_THREADS=1 (CLAUDE.md). Published timings were pinned with
+  taskset, unaffected.
